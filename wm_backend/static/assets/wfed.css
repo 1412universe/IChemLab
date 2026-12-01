@@ -1030,6 +1030,9 @@ body.page-wfed #wfed-props .props-body{ flex:1; min-height:0; overflow:auto; }
 .dks-chip .dc-x:hover{ background:#fee2e2; color:#dc2626; }
 .dks-note{ font-size:9.5px; color:#94a3b8; line-height:1.5; margin-top:5px; }
 .dks-note.err{ color:#b91c1c; }
+.dks-note.warn{ color:#b45309; }
+.dks-chip.guessed{ border-color:#f59e0b; background:#fffbeb; }
+.dks-chip.guessed .dc-slot{ background:#fef3c7; color:#b45309; }
 .dks-load{ font-size:10.5px; color:#94a3b8; padding:10px 0; text-align:center; }
 
 /* 板位参数行：摘要 + 折叠原始值 */

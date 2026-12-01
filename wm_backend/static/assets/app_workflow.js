@@ -2492,7 +2492,23 @@
   function deckResDict(site, unilabDeck) {
     var r = site && site.resource;
     if (!r) return null;
-    return { id: r.id || (unilabDeck + '/' + r.name), name: r.name, uuid: r.uuid };
+    // slot 必须写进去：同一个资源名在不同工作流里放过不同板位，
+    // 只存名字时后端只能按历史占用推定板位，可能和这一步真正要去的位置不一样。
+    return { id: r.id || (unilabDeck + '/' + r.name), name: r.name, uuid: r.uuid, slot: site.slot };
+  }
+  /** 资源条目显式写了板位号就用它（1..16），没写返回 0 */
+  function resExplicitSlot(x) {
+    if (!x || typeof x !== 'object') return 0;
+    var v = parseInt(String(x.slot === undefined || x.slot === null ? '' : x.slot).replace(/^T/i, ''), 10);
+    return (v >= 1 && v <= 16) ? v : 0;
+  }
+  /** 资源条目实际会去的板位：显式 slot 优先，否则按名字推定（与执行时一致） */
+  function resSlotOf(x, snap) {
+    var s = resExplicitSlot(x);
+    if (s) return { slot: s, guessed: false };
+    var ns = (snap && snap.nameSlots) || {};
+    var g = parseInt(ns[resNameOf(x)], 10);
+    return { slot: (g >= 1 && g <= 16) ? g : 0, guessed: true };
   }
 
   function deckFetch(n, cb) {
@@ -2539,7 +2555,10 @@
     var cur = p[role.param];
     var sel = false;
     if (role.value === 'slot') sel = String(cur === undefined || cur === null ? '' : cur) === String(site.slot);
-    else sel = deckParamArr(cur).some(function (x) { return resNameOf(x) && resNameOf(x) === (site.resource || {}).name; });
+    else {
+      var snapS = deckState.cache[deckCacheKey(n)];
+      sel = deckParamArr(cur).some(function (x) { return resSlotOf(x, snapS).slot === site.slot; });
+    }
     var av = (site.roleAvailable || {})[role.key] || { ok: true, why: '' };
     return { sel: sel, hot: !!av.ok, off: !av.ok, why: av.why || '' };
   }
@@ -2573,7 +2592,8 @@
     var orig = p[role.param];
     var arr = deckParamArr(orig);
     var idx = -1;
-    for (var i = 0; i < arr.length; i++) if (resNameOf(arr[i]) === dict.name) idx = i;
+    var snapP = deckState.cache[deckCacheKey(n)];
+    for (var i = 0; i < arr.length; i++) if (resSlotOf(arr[i], snapP).slot === site.slot) idx = i;
     pushUndo();
     if (on) {
       if (idx < 0) arr.push(dict);
@@ -2717,15 +2737,22 @@
     } else {
       var arr = deckParamArr(p[role.param]);
       if (!arr.length) h += '<div class="dks-note">未选板位（点上面格子，可多选）</div>';
-      arr.forEach(function (x) {
+      var guessedAny = false;
+      arr.forEach(function (x, xi) {
         var nm = resNameOf(x);
-        var slot = (snap.sites || []).filter(function (s) {
-          return (s.resource || {}).name === nm;
-        }).map(function (s) { return 'T' + s.slot; }).join('/');
-        h += '<div class="dks-chip">' + (slot ? '<span class="dc-slot">' + esc(slot) + '</span>' : '') +
+        var rs = resSlotOf(x, snap);
+        if (rs.guessed) guessedAny = true;
+        var slotTxt = rs.slot ? ('T' + rs.slot + (rs.guessed ? '?' : '')) : '';
+        h += '<div class="dks-chip' + (rs.guessed ? ' guessed' : '') + '"' +
+          (rs.guessed ? ' title="没有存板位号，执行时按资源名推定为 ' + esc(slotTxt.replace('?', '')) + '"' : '') + '>' +
+          (slotTxt ? '<span class="dc-slot">' + esc(slotTxt) + '</span>' : '') +
           '<span class="dc-nm">' + esc(nm) + '</span>' +
-          '<button class="dc-x" data-deck-del="' + esc(role.key) + '" data-deck-del-name="' + esc(nm) + '" title="移除">✕</button></div>';
+          '<button class="dc-x" data-deck-del="' + esc(role.key) + '" data-deck-del-idx="' + xi + '" title="移除">✕</button></div>';
       });
+      if (guessedAny) {
+        h += '<div class="dks-note warn">带「?」的条目没有存板位号，执行时按资源名推定板位，可能不是这一步要去的位置。' +
+          '移除后在上面重新点一次对应板位即可。</div>';
+      }
       if (arr.length > 4) {
         h += '<div class="dks-note">已选 ' + arr.length + ' 个：执行时按 min(sources, targets) 配对，多余的不会生效。</div>';
       }
@@ -2788,13 +2815,11 @@
         ev.stopPropagation();
         pushUndo();
         var p = n.param || (n.param = {});
-        if (b.dataset.deckDelName) {
-          var nm = b.dataset.deckDelName;
-          var dropSlot = plainSlotOf(nm);
+        if (b.dataset.deckDelIdx !== undefined) {
+          var di = parseInt(b.dataset.deckDelIdx, 10);
           var orig = p[role.param];
-          p[role.param] = deckParamWrite(orig, deckParamArr(orig).filter(function (x) {
-            if (dropSlot && plainSlotOf(x) === dropSlot) return false;
-            return resNameOf(x) !== nm;
+          p[role.param] = deckParamWrite(orig, deckParamArr(orig).filter(function (x, xi) {
+            return xi !== di;
           }));
         } else {
           delete p[role.param];
@@ -2862,7 +2887,10 @@
         var arr = deckParamArr(v);
         h += '<div class="pr-deck-sum">' + (arr.length
           ? arr.map(function (r) {
-              return '<span class="pd-chip">' + esc(resNameOf(r)) + '</span>';
+              var rs = resSlotOf(r, deckState.cache[deckCacheKey(n)]);
+              var tag = rs.slot ? ('T' + rs.slot + (rs.guessed ? '?' : '') + ' ') : '';
+              return '<span class="pd-chip"' + (rs.guessed ? ' title="没有存板位号，按资源名推定"' : '') + '>' +
+                esc(tag + resNameOf(r)) + '</span>';
             }).join('')
           : '<span class="pd-empty">未选板位</span>') + '</div>';
       }

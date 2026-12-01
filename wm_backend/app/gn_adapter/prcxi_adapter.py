@@ -140,22 +140,14 @@ def _first_resource(resource: Any) -> Any:
 
 
 def _slot_from_resource_name(name: str) -> Optional[int]:
-    """资源实例名 → 台面板位号（优先语义推定，否则取实测占用最高的槽）。"""
+    """资源实例名 → 台面板位号（旧工作流兜底，见 prcxi_deck.slot_of_name）。"""
     if not name:
         return None
     try:
         from . import prcxi_deck as deck
     except Exception:                                              # noqa: BLE001
         return None
-    for slot, nm in (getattr(deck, "_SEMANTIC_OVERRIDE", {}) or {}).items():
-        if nm == name:
-            return int(slot)
-    best_slot, best_cnt = None, -1
-    for slot, items in (getattr(deck, "_OCC_EVIDENCE", {}) or {}).items():
-        for nm, cnt in items or []:
-            if nm == name and int(cnt) > best_cnt:
-                best_slot, best_cnt = int(slot), int(cnt)
-    return best_slot
+    return deck.slot_of_name(name)
 
 
 def _pos_label(resource: Any, fallback_index: int = 1) -> str:

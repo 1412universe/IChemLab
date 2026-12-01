@@ -918,7 +918,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_96_DeepWell_3",
               "name": "PRCXI_96_DeepWell_3",
-              "uuid": "f260b8ba-a629-42ea-8340-548d765b4479"
+              "uuid": "f260b8ba-a629-42ea-8340-548d765b4479",
+              "slot": 14
             }
           ],
           "asp_vols": [
@@ -6939,7 +6940,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_96_DeepWell_3",
               "name": "PRCXI_96_DeepWell_3",
-              "uuid": "f260b8ba-a629-42ea-8340-548d765b4479"
+              "uuid": "f260b8ba-a629-42ea-8340-548d765b4479",
+              "slot": 14
             }
           ],
           "targets": [
@@ -7141,7 +7143,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_nest_1_troughplate1",
               "name": "PRCXI_nest_1_troughplate1",
-              "uuid": "94316d9c-4c66-43da-b964-416c51435179"
+              "uuid": "94316d9c-4c66-43da-b964-416c51435179",
+              "slot": 2
             }
           ],
           "targets": [
@@ -11228,7 +11231,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_nest_1_troughplate5",
               "name": "PRCXI_nest_1_troughplate5",
-              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7"
+              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7",
+              "slot": 5
             }
           ],
           "asp_vols": [
@@ -13608,7 +13612,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_nest_1_troughplate5",
               "name": "PRCXI_nest_1_troughplate5",
-              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7"
+              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7",
+              "slot": 5
             }
           ],
           "asp_vols": [
@@ -17308,7 +17313,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_nest_1_troughplate5",
               "name": "PRCXI_nest_1_troughplate5",
-              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7"
+              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7",
+              "slot": 5
             }
           ],
           "asp_vols": [

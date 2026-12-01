@@ -2281,7 +2281,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_nest_1_troughplate5",
               "name": "PRCXI_nest_1_troughplate5",
-              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7"
+              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7",
+              "slot": 5
             }
           ],
           "asp_vols": [
@@ -4701,7 +4702,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_nest_1_troughplate5",
               "name": "PRCXI_nest_1_troughplate5",
-              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7"
+              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7",
+              "slot": 5
             }
           ],
           "asp_vols": [
@@ -8030,7 +8032,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_1250uL_Tips2",
               "name": "PRCXI_1250uL_Tips2",
-              "uuid": "e7df077f-ec56-48e6-a7af-9fabf569c418"
+              "uuid": "e7df077f-ec56-48e6-a7af-9fabf569c418",
+              "slot": 16
             },
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_nest_1_troughplate1",
@@ -8472,7 +8475,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_nest_1_troughplate5",
               "name": "PRCXI_nest_1_troughplate5",
-              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7"
+              "uuid": "53aca277-6dea-43a5-89d2-83b15a4a01b7",
+              "slot": 5
             }
           ],
           "asp_vols": [

@@ -214,6 +214,26 @@ def _measure(node: Dict[str, Any], info: Dict[str, Any], state: str) -> Dict[str
         put("吸液板位", f.get("source_slot") and ("T%s" % f.get("source_slot")), "实测")
         put("放液板位", f.get("target_slot") and ("T%s" % f.get("target_slot")), "实测")
 
+    # 9320 移液/滴注：记下实际下发到哪个板位（与 prcxi_adapter 的解析一致）。
+    # 资源条目没写板位号时是按资源名推定的，标「推定」，方便现场对照是否加错位置。
+    if dev == "PRCXI" and name in ("transfer_liquid", "titration_liquid") and not row.get("放液板位"):
+        try:
+            from .gn_adapter import prcxi_adapter as _pa
+            for col, res_key, slots_key, fb in (("枪头位", "tip_racks", "tip_rack_slots", 11),
+                                                ("吸液板位", "sources", "source_slots", 1),
+                                                ("放液板位", "targets", "target_slots", 1)):
+                res = _pa._parse_json_param(p.get(res_key), [])
+                if not res:
+                    continue
+                pos = _pa._pos_at(res, _pa._slot_list(p.get(slots_key)), 0, fb)
+                first = res[0] if isinstance(res, list) else res
+                explicit = bool(_pa._slot_list(p.get(slots_key))) or (
+                    isinstance(first, dict) and first.get("slot") not in (None, ""))
+                put(col, "T%s%s" % (pos, "" if explicit else "（推定）"),
+                    "干跑" if state == "dry" else "下发参数")
+        except Exception:                                          # noqa: BLE001
+            pass
+
     weight = _pick(f, ["actual_weight_g", "weight_g", "weight", "mass_g", "net_g"])
     if weight is None:
         weight = _pick(p, ["weight", "mass", "target_weight", "weight_g"])
