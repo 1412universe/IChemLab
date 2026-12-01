@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据日志 — 智能化化学实验室</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%236366f1'/%3E%3Cpath d='M9 16h5m4 0h5M14 10v12' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='9' cy='16' r='3' fill='%23fff'/%3E%3Ccircle cx='23' cy='16' r='3' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/app.css?v=20261014l">
+<style>
+  html, body.page-datalog{ height:100%; margin:0; overflow:hidden; }
+  body.page-datalog{
+    background:#eef1f6; color:#1e293b;
+    display:flex; flex-direction:column;
+  }
+  body.page-datalog .topnav{ flex:0 0 auto; }
+  body.page-datalog #app{
+    flex:1 1 auto; min-height:0; min-width:0;
+    display:grid; grid-template-columns:280px minmax(0, 1fr);
+  }
+  .dl-side{
+    background:#fff; border-right:1px solid #dfe4ec;
+    display:flex; flex-direction:column; min-height:0; min-width:0; overflow:hidden;
+  }
+  .dl-side h2{ margin:0; padding:14px 14px 4px; font-size:15px; flex:0 0 auto; }
+  .dl-side .sub{ padding:0 14px 10px; color:#64748b; font-size:12px; flex:0 0 auto; }
+  .dl-list{ flex:1 1 auto; min-height:0; overflow:auto; padding:0 8px 12px; }
+  .dl-wf{ width:100%; text-align:left; border:0; background:transparent; border-radius:8px; padding:8px 10px; cursor:pointer; }
+  .dl-wf:hover{ background:#f8fafc; }
+  .dl-wf.on{ background:#eef2ff; }
+  .dl-wf b{ display:block; font-size:13px; }
+  .dl-wf span{ color:#64748b; font-size:11px; }
+  .dl-main{
+    min-width:0; min-height:0; overflow:hidden;
+    display:flex; flex-direction:column;
+  }
+  .dl-bar{
+    flex:0 0 auto; display:flex; align-items:center; gap:8px;
+    padding:10px 14px; background:#fff; border-bottom:1px solid #dfe4ec;
+  }
+  .dl-bar h3{ margin:0; font-size:14px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dl-table-wrap{
+    flex:1 1 auto; min-height:0; min-width:0;
+    overflow:auto; padding:10px 14px 16px;
+    -webkit-overflow-scrolling:touch;
+  }
+  .dl-table-wrap::-webkit-scrollbar,
+  .dl-list::-webkit-scrollbar{ width:10px; height:10px; }
+  .dl-table-wrap::-webkit-scrollbar-thumb,
+  .dl-list::-webkit-scrollbar-thumb{
+    background:#94a3b8; border-radius:8px; border:2px solid #eef1f6;
+  }
+  .dl-table-wrap::-webkit-scrollbar-track,
+  .dl-list::-webkit-scrollbar-track{ background:#e2e8f0; border-radius:8px; }
+  table.dl{
+    border-collapse:collapse; font-size:12px; background:#fff;
+    width:max-content; max-width:none; table-layout:auto;
+  }
+  table.dl th, table.dl td{
+    border:1px solid #e5eaf1; padding:5px 7px; text-align:left;
+    white-space:nowrap; width:auto; max-width:none; vertical-align:top;
+  }
+  table.dl th{ position:sticky; top:0; background:#334155; color:#fff; font-weight:600; z-index:1; }
+  table.dl td.dl-run{ font-weight:600; color:#1e293b; background:#f8fafc; }
+  table.dl td.dl-err,
+  table.dl td.dl-wrap{
+    white-space:normal; word-break:break-word; overflow-wrap:anywhere;
+    max-width:22rem; max-height:14rem; overflow:auto; line-height:1.35;
+  }
+  .dl-empty{ color:#94a3b8; padding:28px 8px; font-size:13px; }
+  .dl-bar a.btn{ text-decoration:none; border:1px solid #6366f1; background:#6366f1; color:#fff; border-radius:8px; padding:4px 10px; font-size:12px; }
+  .dl-bar button{ border:1px solid #d7dde8; background:#fff; border-radius:8px; padding:4px 10px; cursor:pointer; }
+</style>
+</head>
+<body class="page-datalog">
+<nav class="topnav">
+  <span class="brand">🧩 智能化化学实验室 · IChemLab</span>
+  <a href="workflow_editor.html" data-icon="🛠️">工作流编辑器</a>
+  <a href="datalog.html" class="active" data-icon="📋">数据日志</a>
+</nav>
+<div id="app">
+  <aside class="dl-side">
+    <h2>工作流</h2>
+    <div class="sub" id="dl-dir">每个工作流一张表，一行一次运行</div>
+    <div class="dl-list" id="dl-wfs"><div class="dl-empty">加载中…</div></div>
+  </aside>
+  <section class="dl-main">
+    <div class="dl-bar">
+      <h3 id="dl-title">选择左侧一份工作流</h3>
+      <button id="dl-refresh" type="button">刷新</button>
+      <a class="btn" id="dl-xlsx" href="#" style="display:none">下载 xlsx</a>
+    </div>
+    <div class="dl-table-wrap" id="dl-table"><div class="dl-empty">还没有打开的运行记录。</div></div>
+  </section>
+</div>
+<script>
+(function () {
+  var workflows = [];
+  var currentWf = '';
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+  /** 展示侧软换行：；分段 + 超长连续段切开，避免一格撑满横向 */
+  function softBreak(s, maxLen) {
+    maxLen = maxLen || 48;
+    s = String(s == null ? '' : s);
+    if (!s) return s;
+    s = s.replace(/；/g, '；\n').replace(/; /g, ';\n');
+    return s.split('\n').map(function (line) {
+      line = line.replace(/\s+$/, '');
+      if (!line) return '';
+      var out = [], rest = line;
+      while (rest.length > maxLen) {
+        var cut = maxLen, win = rest.slice(0, maxLen + 1);
+        ['、', '，', ',', ' ', '=', '：', ':'].some(function (sep) {
+          var i = win.lastIndexOf(sep);
+          if (i >= Math.floor(maxLen / 3)) {
+            cut = i + (sep === '=' || sep === '：' || sep === ':' ? 0 : 1);
+            return true;
+          }
+          return false;
+        });
+        out.push(rest.slice(0, cut).replace(/\s+$/, ''));
+        rest = rest.slice(cut).replace(/^\s+/, '');
+      }
+      if (rest) out.push(rest);
+      return out.join('\n');
+    }).filter(Boolean).join('\n');
+  }
+  function renderWfs() {
+    var box = document.getElementById('dl-wfs');
+    if (!workflows.length) {
+      box.innerHTML = '<div class="dl-empty">还没有运行记录。在工作流编辑器里跑一次后，这里会出现。</div>';
+      return;
+    }
+    box.innerHTML = workflows.map(function (w) {
+      var name = w.workflow_name || '未命名工作流';
+      return '<button type="button" class="dl-wf' + (name === currentWf ? ' on' : '') + '" data-wf="' + esc(name) + '"><b>' + esc(name) + '</b><span>' + (w.runs || 0) + ' 次运行' + (w.latest_at ? ' · ' + esc(w.latest_at) : '') + '</span></button>';
+    }).join('');
+    Array.prototype.forEach.call(box.querySelectorAll('.dl-wf'), function (b) {
+      b.addEventListener('click', function () { openWf(b.getAttribute('data-wf')); });
+    });
+  }
+  function openWf(name) {
+    currentWf = name;
+    renderWfs();
+    document.getElementById('dl-title').textContent = name;
+    var link = document.getElementById('dl-xlsx');
+    link.href = '/api/datalog/workflow/' + encodeURIComponent(name) + '/xlsx';
+    link.style.display = '';
+    var host = document.getElementById('dl-table');
+    host.innerHTML = '<div class="dl-empty">读取中…</div>';
+    fetch('/api/datalog/workflow/' + encodeURIComponent(name)).then(function (r) { return r.json(); }).then(function (res) {
+      var rows = (res && res.records) || [];
+      if (!res || res.ok === false) {
+        host.innerHTML = '<div class="dl-empty">' + esc((res && res.error) || '读不到') + '</div>';
+        return;
+      }
+      if (!rows.length) {
+        host.innerHTML = '<div class="dl-empty">这份工作流还没有运行记录。</div>';
+        return;
+      }
+      var cols = (res.columns && res.columns.length) ? res.columns : Object.keys(rows[0]);
+      var html = '<table class="dl"><thead><tr>' + cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+      rows.forEach(function (row) {
+        html += '<tr>' + cols.map(function (c) {
+          var val = row[c];
+          var wrapCols = {
+            '报错日志':1, '设定与结果':1, '节点':1, '取值来源':1,
+            '设备':1, '动作':1, '状态':1,
+            '开始时间':1, '结束时间':1, '耗时_秒':1,
+            '实际称量_g':1, '实际移液_uL':1,
+            '烘干时间':1, '烘干温度':1, '离心时间':1, '震荡时间':1, '超声时间':1,
+            '吸放方向':1, '枪头位':1, '吸液板位':1, '放液板位':1
+          };
+          var wrap = !!wrapCols[c];
+          var cls = '';
+          if (c === '运行') cls = ' class="dl-run"';
+          else if (c === '报错日志') cls = ' class="dl-err"';
+          else if (wrap) cls = ' class="dl-wrap"';
+          // 换行必须落成 <br>：td 默认 nowrap 时，纯文本里的 \n 会被挤成「一整行」
+          var text = wrap ? softBreak(val) : String(val == null ? '' : val);
+          var body = wrap ? esc(text).replace(/\n/g, '<br>') : esc(text);
+          return '<td' + cls + '>' + body + '</td>';
+        }).join('') + '</tr>';
+      });
+      html += '</tbody></table>';
+      host.innerHTML = html;
+    }).catch(function () {
+      host.innerHTML = '<div class="dl-empty">网络或后端没有响应。</div>';
+    });
+  }
+  function load() {
+    fetch('/api/datalog').then(function (r) { return r.json(); }).then(function (res) {
+      workflows = (res && res.workflows) || [];
+      if (!workflows.length && res && res.runs && res.runs.length) {
+        var map = {};
+        res.runs.forEach(function (r) {
+          var k = r.workflow_name || '未命名工作流';
+          if (!map[k]) map[k] = { workflow_name: k, runs: 0, latest_at: r.started_at || '', xlsx: r.xlsx };
+          map[k].runs += 1;
+        });
+        workflows = Object.keys(map).map(function (k) { return map[k]; });
+      }
+      var dir = document.getElementById('dl-dir');
+      if (res && res.dir) dir.textContent = res.dir + ' · 每个工作流一张表';
+      if (currentWf && workflows.some(function (w) { return w.workflow_name === currentWf; })) openWf(currentWf);
+      else {
+        currentWf = '';
+        renderWfs();
+        if (workflows.length) openWf(workflows[0].workflow_name);
+      }
+    }).catch(function () {
+      document.getElementById('dl-wfs').innerHTML = '<div class="dl-empty">连不上后端。</div>';
+    });
+  }
+  document.getElementById('dl-refresh').addEventListener('click', load);
+  load();
+})();
+</script>
+</body>
+</html>
