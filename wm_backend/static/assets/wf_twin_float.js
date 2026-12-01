@@ -111,7 +111,7 @@
         await loadScript('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/renderers/CSS2DRenderer.js');
       }
       if (!window.World3D) {
-        await loadScript('assets/world3d.js?v=20261129t');
+        await loadScript('assets/world3d.js?v=20261129x');
       }
       if (!THREE.GLTFLoader) {
         await loadScript('assets/vendor/GLTFLoader.js');
@@ -450,6 +450,42 @@
     if (world.setRobotTarget) {
       try { world.setRobotTarget(activeKey); } catch (e) { }
     }
+    if (world.setDeviceAct) {
+      try { world.setDeviceAct(runningActs(by)); } catch (e) { }
+    }
+  }
+
+  // 只有这几台的模型能做出对应动作。步骤在跑时才点亮。
+  var lastSnap = null;
+  function runningActs() {
+    var F = window.__WFED;
+    var nodes = (F && F.state && F.state.wf && F.state.wf.data && F.state.wf.data.nodes) || [];
+    var byId = {};
+    nodes.forEach(function (n) { byId[n.uuid] = n; });
+    var st = (lastSnap && lastSnap.states) || {};
+    var act = {};
+    Object.keys(st).forEach(function (u) {
+      if (st[u] !== 'running' && st[u] !== 'paused') return;
+      var n = byId[u];
+      var key = resolveKey(n && n.device_name);
+      var kind = motionKind(n);
+      if (key && kind) act[key] = kind;
+    });
+    return act;
+  }
+
+  function motionKind(node) {
+    if (!node) return null;
+    var dev = node.device_name || '';
+    var name = node.name || '';
+    var cmd = node.param && node.param.cmd_type;
+    if (dev === 'gn_standard_oven' && name.indexOf('open_door') >= 0) return 'door';
+    if (dev === 'gn_vacuum_oven' && cmd === 100) return 'lift';
+    if (dev === 'gn_solid_weighing' && cmd === 7) return 'door';
+    if ((dev === 'gn_rotary_stack' || dev === 'gn_stack') && (cmd === 1 || cmd === 2 || cmd === 5 || cmd === 7)) return 'spin';
+    if (dev === 'gn_locking_mechanism' && (cmd === 1 || cmd === 2)) return 'slide';
+    if (dev === 'gn_quick_carrier_exchange' && (cmd === 1 || cmd === 2)) return 'slide';
+    return null;
   }
 
   function styleLabel(key, mode) {
@@ -490,6 +526,7 @@
     ensureDom();
     if (!visible) show();
     else bootWorld();
+    lastSnap = snap;
     var by = rollupByKey(snap);
     if (world) world._robotHold = !!(snap && snap.paused);
     applyVisualStates(by);
@@ -523,6 +560,9 @@
     activeKey = null;
     if (world && world.resetRobotRoute) {
       try { world.resetRobotRoute(); } catch (e) { }
+    }
+    if (world && world.resetStationMotions) {
+      try { world.resetStationMotions(); } catch (e) { }
     }
     applyVisualStates(rollupByKey({ states: {} }));
     if (statusEl) {

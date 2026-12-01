@@ -1096,6 +1096,296 @@ class World3D {
     c.parts.forEach(function(p){ p.obj.position.x=p.x0+c.offset; });
   }
 
+  /** 把网格包围盒变到设备组坐标（Y 朝上）。 */
+  _groupBox(mesh, group){
+    group.updateMatrixWorld(true);
+    const bb=new T.Box3().setFromObject(mesh);
+    if(!isFinite(bb.min.x) || !isFinite(bb.max.x)) return null;
+    return bb.applyMatrix4(new T.Matrix4().copy(group.matrixWorld).invert());
+  }
+
+  /**
+   * 现有模型没有骨骼。只给能单独切开的刚体动作：
+   * 堆栈转盘绕竖轴转，锁紧/快换活动块沿 X 平移，
+   * 烘箱和固体加样的门绕竖轴打开，真空烘箱的升降门上移。
+   */
+  _bindStationMotions(){
+    if(!this._motions) this._motions={};
+    const groups=this.deviceGroups||{};
+    Object.keys(groups).forEach(function(k){ groups[k].updateMatrixWorld(true); });
+    const self=this;
+    const meshesOf=function(group){
+      const list=[];
+      const root=group.userData.modelRoot;
+      if(!root) return list;
+      root.traverse(function(o){ if(o.isMesh) list.push(o); });
+      return list;
+    };
+    const adopt=function(group, pieces){
+      if(!pieces.length) return null;
+      const pivot=new T.Group();
+      group.add(pivot);
+      group.updateMatrixWorld(true);
+      pieces.forEach(function(m){ pivot.attach(m); });
+      return pivot;
+    };
+    // 堆栈：外壳铺到外圈，转盘在中间，不落地。
+    const bindSpin=function(key){
+      const g=self.deviceGroups[key];
+      if(!g || g.userData._motion || !g.userData.modelRoot) return;
+      const all=meshesOf(g);
+      if(!all.length) return;
+      let mb=null;
+      all.forEach(function(m){
+        const b=self._groupBox(m, g);
+        if(!b) return;
+        mb=mb?mb.union(b):b.clone();
+      });
+      if(!mb) return;
+      const cx=(mb.min.x+mb.max.x)/2, cz=(mb.min.z+mb.max.z)/2;
+      const limit=0.5*Math.max(mb.max.x-mb.min.x, mb.max.z-mb.min.z)/2;
+      const floor=mb.min.y+0.18*(mb.max.y-mb.min.y);
+      const pieces=all.filter(function(m){
+        const b=self._groupBox(m, g);
+        if(!b) return false;
+        const sx=b.max.x-b.min.x, sy=b.max.y-b.min.y, sz=b.max.z-b.min.z;
+        if(sx>0.88*(mb.max.x-mb.min.x) || sz>0.88*(mb.max.z-mb.min.z)) return false;
+        if(Math.max(sx, sy, sz)<8) return false;
+        if(b.min.y<floor) return false;
+        const dx=(b.min.x+b.max.x)/2-cx, dz=(b.min.z+b.max.z)/2-cz;
+        return Math.hypot(dx, dz)<limit;
+      });
+      if(!pieces.length) return;
+      let rb=null;
+      pieces.forEach(function(m){
+        const b=self._groupBox(m, g);
+        if(!b) return;
+        rb=rb?rb.union(b):b.clone();
+      });
+      const pivot=new T.Group();
+      pivot.position.set(rb ? (rb.min.x+rb.max.x)/2 : cx, 0, rb ? (rb.min.z+rb.max.z)/2 : cz);
+      g.add(pivot);
+      g.updateMatrixWorld(true);
+      pieces.forEach(function(m){ pivot.attach(m); });
+      g.userData._motion=true;
+      self._motions[key]={kind:'spin', pivot:pivot, angle:0, want:null, live:false, started:null};
+    };
+    // 锁紧、快换：不满整机宽度的活动块一起平移，机架留下。
+    const bindSlide=function(key, travel){
+      const g=self.deviceGroups[key];
+      if(!g || g.userData._motion || !g.userData.modelRoot) return;
+      const all=meshesOf(g);
+      if(!all.length) return;
+      let mb=null;
+      all.forEach(function(m){
+        const b=self._groupBox(m, g);
+        if(!b) return;
+        mb=mb?mb.union(b):b.clone();
+      });
+      if(!mb) return;
+      const span=mb.max.x-mb.min.x;
+      const pieces=all.filter(function(m){
+        const b=self._groupBox(m, g);
+        if(!b) return false;
+        const sx=b.max.x-b.min.x, sy=b.max.y-b.min.y, sz=b.max.z-b.min.z;
+        if(sx>span*0.42) return false;
+        if(Math.max(sx, sy, sz)<6) return false;
+        return true;
+      });
+      const pivot=adopt(g, pieces);
+      if(!pivot) return;
+      g.userData._motion=true;
+      self._motions[key]={kind:'slide', pivot:pivot, rest:pivot.position.x, travel:travel, value:0, want:null, live:false, started:null};
+    };
+    // 真空烘箱是升降门：把正面那块薄板向上抬。
+    const bindLift=function(key, name){
+      const g=self.deviceGroups[key];
+      if(!g || g.userData._motion || !g.userData.modelRoot) return;
+      const pieces=meshesOf(g).filter(function(m){ return m.name===name; });
+      const pivot=adopt(g, pieces);
+      if(!pivot) return;
+      g.userData._motion=true;
+      self._motions[key]={kind:'lift', pivot:pivot, rest:pivot.position.y, travel:26, value:0, want:null, live:false, started:null};
+    };
+    // 固体加样：正面玻璃门绕左侧竖轴打开。
+    const bindNamedDoor=function(key, names){
+      const g=self.deviceGroups[key];
+      if(!g || g.userData._motion || !g.userData.modelRoot) return;
+      const norm=function(n){ return String(n||'').toLowerCase().replace(/_/g,' '); };
+      const want=names.map(norm);
+      const pieces=meshesOf(g).filter(function(m){ return want.indexOf(norm(m.name))>=0; });
+      if(!pieces.length) return;
+      let db=null;
+      pieces.forEach(function(m){
+        const b=self._groupBox(m, g);
+        db=db?db.union(b):b.clone();
+      });
+      const hinge=new T.Group();
+      hinge.position.set(db.min.x, 0, db.max.z);
+      g.add(hinge);
+      g.updateMatrixWorld(true);
+      pieces.forEach(function(m){ hinge.attach(m); });
+      g.userData._motion=true;
+      self._motions[key]={kind:'door', pivot:hinge, open:-1.15, value:0, want:null, live:false, started:null};
+    };
+    // 烘箱门焊在壳体上。只把最前面一层切出来，绕左侧竖轴打开。
+    const bindOvenDoor=function(key){
+      const g=self.deviceGroups[key];
+      if(!g || g.userData._motion || !g.userData.modelRoot) return;
+      g.updateMatrixWorld(true);
+      const root=g.userData.modelRoot;
+      let zMax=-Infinity;
+      root.traverse(function(o){
+        if(!o.isMesh) return;
+        const b=self._groupBox(o, g);
+        if(b.max.z>zMax) zMax=b.max.z;
+      });
+      const zCut=zMax-6;
+      const pieces=[];
+      root.traverse(function(mesh){
+        if(!mesh.isMesh) return;
+        const geo=mesh.geometry;
+        const pos=geo && geo.attributes && geo.attributes.position;
+        if(!pos) return;
+        const index=geo.index ? geo.index.array : null;
+        const count=index ? index.length : pos.count;
+        const doorIdx=[], bodyIdx=[];
+        const corner=new T.Vector3();
+        for(let t=0;t+2<count;t+=3){
+          let front=true;
+          const tri=[0,0,0];
+          for(let k=0;k<3;k++){
+            const vi=index ? index[t+k] : (t+k);
+            tri[k]=vi;
+            corner.fromBufferAttribute(pos, vi);
+            mesh.localToWorld(corner);
+            g.worldToLocal(corner);
+            if(corner.z<zCut) front=false;
+          }
+          (front ? doorIdx : bodyIdx).push(tri[0], tri[1], tri[2]);
+        }
+        if(doorIdx.length<12) return;
+        const pack=function(indices){
+          const map={};
+          const order=[];
+          const out=[];
+          for(let i=0;i<indices.length;i++){
+            const vi=indices[i];
+            let ni=map[vi];
+            if(ni===undefined){ ni=order.length; map[vi]=ni; order.push(vi); }
+            out.push(ni);
+          }
+          const ng=new T.BufferGeometry();
+          Object.keys(geo.attributes).forEach(function(name){
+            const attr=geo.attributes[name];
+            const item=attr.itemSize;
+            const src=attr.array;
+            const arr=new Float32Array(order.length*item);
+            for(let i=0;i<order.length;i++){
+              const b=order[i]*item, d=i*item;
+              for(let k=0;k<item;k++) arr[d+k]=src[b+k];
+            }
+            ng.setAttribute(name, new T.BufferAttribute(arr, item, attr.normalized));
+          });
+          ng.setIndex(out);
+          ng.computeBoundingBox();
+          ng.computeBoundingSphere();
+          return ng;
+        };
+        if(bodyIdx.length){
+          const bodyGeo=pack(bodyIdx);
+          mesh.geometry=bodyGeo;
+          geo.dispose();
+        }
+        const door=new T.Mesh(pack(doorIdx), mesh.material);
+        door.name=(mesh.name||'door')+'-leaf';
+        door.position.copy(mesh.position);
+        door.rotation.copy(mesh.rotation);
+        door.scale.copy(mesh.scale);
+        door.castShadow=!!mesh.castShadow;
+        door.receiveShadow=!!mesh.receiveShadow;
+        mesh.parent.add(door);
+        pieces.push(door);
+      });
+      if(!pieces.length) return;
+      g.updateMatrixWorld(true);
+      let db=null;
+      pieces.forEach(function(m){
+        const b=self._groupBox(m, g);
+        db=db?db.union(b):b.clone();
+      });
+      const hinge=new T.Group();
+      hinge.position.set(db.min.x, 0, db.max.z);
+      g.add(hinge);
+      g.updateMatrixWorld(true);
+      pieces.forEach(function(m){ hinge.attach(m); });
+      g.userData._motion=true;
+      self._motions[key]={kind:'door', pivot:hinge, open:-1.15, value:0, want:null, live:false, started:null};
+    };
+    bindSpin('stack');
+    bindSlide('lock', -18);
+    bindSlide('quick', -16);
+    bindLift('vacuum', 'color(Legacy)-6');
+    bindNamedDoor('solid', ['clear glass', 'clear glass_clonedChild']);
+    bindOvenDoor('oven');
+  }
+
+  /** 运行中的步骤点亮对应动作。步骤很短时也保持约 1.7 秒，方便看清。 */
+  setDeviceAct(active){
+    if(!this._motions) return;
+    const now=this.clock ? this.clock.getElapsedTime() : 0;
+    const self=this;
+    Object.keys(this._motions).forEach(function(k){
+      const m=self._motions[k];
+      const on=!!(active && active[k]);
+      m.live=on;
+      if(on){
+        m.want=active[k];
+        if(m.started==null) m.started=now;
+      }
+    });
+  }
+
+  resetStationMotions(){
+    const ms=this._motions||{};
+    const self=this;
+    Object.keys(ms).forEach(function(k){
+      const m=ms[k];
+      m.want=null; m.live=false; m.started=null; m.value=0;
+      if(m.kind==='spin'){ m.angle=0; m.pivot.rotation.y=0; }
+      else self._applyStationMotion(m);
+    });
+  }
+
+  _applyStationMotion(m){
+    if(m.kind==='door') m.pivot.rotation.y=m.open*m.value;
+    else if(m.kind==='lift') m.pivot.position.y=m.rest+m.travel*m.value;
+    else if(m.kind==='slide') m.pivot.position.x=m.rest+m.travel*m.value;
+  }
+
+  _tickStationMotions(){
+    const ms=this._motions;
+    if(!ms) return;
+    const now=this.clock.getElapsedTime();
+    const dt=Math.min(0.05, Math.max(0, now-(this._motT==null?now:this._motT)));
+    this._motT=now;
+    const self=this;
+    Object.keys(ms).forEach(function(k){
+      const m=ms[k];
+      if(!m.live && m.started!=null && now-m.started>=1.7){
+        m.want=null; m.started=null;
+      }
+      if(m.kind==='spin'){
+        if(m.want) m.angle+=2.8*dt;
+        m.pivot.rotation.y=m.angle;
+        return;
+      }
+      const goal=m.want?1:0;
+      m.value+=(goal-m.value)*Math.min(1, dt*3.5);
+      self._applyStationMotion(m);
+    });
+  }
+
   /** 前排放六轴机械臂，后排放其余设备（从左到右，间隔 0.5 m）。
    *  机械臂长度拉到与后排两端对齐。每次模型到货后重排一次。 */
   _lineUpDevices(){
@@ -1173,6 +1463,7 @@ class World3D {
       this._avatarPlaced=true;
     }
     this._bindRobotCarriage();
+    this._bindStationMotions();
     const arm=this.deviceGroups.robot || this.deviceGroups.gn_robot;
     if(arm && arm.userData._carriage){
       if(this._robotTargetKey) this._robotRetarget=true;
@@ -1744,6 +2035,7 @@ class World3D {
     if(this._selfAnimate){
       const t=this.clock.getElapsedTime();
       this._tickRobotSlide();
+      this._tickStationMotions();
       if(this.controls) this.controls.update();
       if(this.robotGroup){
         this.robotGroup.position.y=Math.sin(t*1.5)*.8;

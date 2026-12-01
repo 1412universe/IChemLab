@@ -358,9 +358,9 @@
           }
         },
         "param": {
-          "cmd_type": 6
+          "cmd_type": 1
         },
-        "footer": "机械臂到旋转堆栈",
+        "footer": "旋转堆栈左转",
         "device_name": "gn_rotary_stack",
         "disabled": false,
         "minimized": false,
@@ -540,9 +540,9 @@
           }
         },
         "param": {
-          "cmd_type": 6
+          "cmd_type": 1
         },
-        "footer": "机械臂到旋转堆栈",
+        "footer": "旋转堆栈左转",
         "device_name": "gn_rotary_stack",
         "disabled": false,
         "minimized": false,
@@ -1178,9 +1178,9 @@
           }
         },
         "param": {
-          "cmd_type": 6
+          "cmd_type": 1
         },
-        "footer": "机械臂到旋转堆栈",
+        "footer": "旋转堆栈左转",
         "device_name": "gn_rotary_stack",
         "disabled": false,
         "minimized": false,
@@ -1360,9 +1360,9 @@
           }
         },
         "param": {
-          "cmd_type": 6
+          "cmd_type": 1
         },
-        "footer": "机械臂到旋转堆栈",
+        "footer": "旋转堆栈左转",
         "device_name": "gn_rotary_stack",
         "disabled": false,
         "minimized": false,
