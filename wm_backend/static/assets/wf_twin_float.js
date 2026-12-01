@@ -111,7 +111,7 @@
         await loadScript('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/renderers/CSS2DRenderer.js');
       }
       if (!window.World3D) {
-        await loadScript('assets/world3d.js?v=20261129m');
+        await loadScript('assets/world3d.js?v=20261129t');
       }
       if (!THREE.GLTFLoader) {
         await loadScript('assets/vendor/GLTFLoader.js');
@@ -445,11 +445,10 @@
       }
     });
 
-    var prev = activeKey;
     activeKey = firstRun;
-    // 仅镜头轻对焦到运行设备；不再驱动机器人巡航
-    if (activeKey && activeKey !== prev && world.focusDevice) {
-      try { world.focusDevice(activeKey); } catch (e) { }
+    // 滑座沿前排地轨移到当前步骤的设备前，镜头保持整排
+    if (world.setRobotTarget) {
+      try { world.setRobotTarget(activeKey); } catch (e) { }
     }
   }
 
@@ -492,6 +491,7 @@
     if (!visible) show();
     else bootWorld();
     var by = rollupByKey(snap);
+    if (world) world._robotHold = !!(snap && snap.paused);
     applyVisualStates(by);
 
     var c = ((snap && snap.summary) || {}).counts || {};
@@ -520,6 +520,10 @@
     ensureDom();
     show();
     lastByKey = {};
+    activeKey = null;
+    if (world && world.resetRobotRoute) {
+      try { world.resetRobotRoute(); } catch (e) { }
+    }
     applyVisualStates(rollupByKey({ states: {} }));
     if (statusEl) {
       statusEl.textContent = '启动中…';

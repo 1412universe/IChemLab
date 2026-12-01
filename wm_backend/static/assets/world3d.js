@@ -829,6 +829,273 @@ class World3D {
     });
   }
 
+  /** 地轨和臂身焊在同一批网格里。立柱，以及跟立柱连成一块的盖板和底座，切出来平移。沿轨道另成一块的盖板留在轨道上。 */
+  _bindRobotCarriage(){
+    const g=this.deviceGroups.robot || this.deviceGroups.gn_robot;
+    if(!g || !g.userData.modelRoot || g.userData._carriage) return;
+    const root=g.userData.modelRoot;
+    root.updateMatrixWorld(true);
+    // 网格本地坐标、单位米。轨道床面沿全长都不超过 0.08。立柱在 0.24 以上。
+    const RAIL_Y=0.08, COL_Y=0.24;
+    const meshes=[];
+    root.traverse(function(o){ if(o.isMesh) meshes.push(o); });
+    let colX0=Infinity, colX1=-Infinity;
+    const longs=[], shorts=[];
+    meshes.forEach(function(mesh){
+      const geo=mesh.geometry;
+      const pos=geo && geo.attributes && geo.attributes.position;
+      if(!pos) return;
+      for(let i=0;i<pos.count;i++){
+        if(pos.getY(i)>COL_Y){
+          const x=pos.getX(i);
+          if(x<colX0) colX0=x;
+          if(x>colX1) colX1=x;
+        }
+      }
+      if(!geo.boundingBox) geo.computeBoundingBox();
+      if(geo.boundingBox.max.x-geo.boundingBox.min.x<1.2) shorts.push(mesh);
+      else longs.push(mesh);
+    });
+    if(!isFinite(colX0)) return;
+    // 高出床面的三角面按相接关系分成块。和立柱在轨道方向有重叠的整块都算机械臂，盖板不再按高度拆开。
+    const parent=[];
+    const vmap=new Map();
+    function weld(x,y,z){
+      const k=(Math.round(x*500))+','+(Math.round(y*500))+','+(Math.round(z*500));
+      let id=vmap.get(k);
+      if(id===undefined){ id=parent.length; parent.push(id); vmap.set(k, id); }
+      return id;
+    }
+    function find(a){
+      while(parent[a]!==a){ parent[a]=parent[parent[a]]; a=parent[a]; }
+      return a;
+    }
+    function unite(a,b){
+      a=find(a); b=find(b);
+      if(a!==b) parent[b]=a;
+    }
+    const tris=[];
+    longs.forEach(function(mesh, li){
+      const pos=mesh.geometry.attributes.position;
+      const index=mesh.geometry.index ? mesh.geometry.index.array : null;
+      const count=index ? index.length : pos.count;
+      for(let t=0;t+2<count;t+=3){
+        let hi=-Infinity;
+        const id=[0,0,0];
+        for(let k=0;k<3;k++){
+          const vi=index ? index[t+k] : (t+k);
+          const y=pos.getY(vi);
+          if(y>hi) hi=y;
+          id[k]=weld(pos.getX(vi), y, pos.getZ(vi));
+        }
+        if(hi<=RAIL_Y) continue;
+        unite(id[0], id[1]); unite(id[1], id[2]);
+        tris.push({li:li, t:t, id:id[0]});
+      }
+    });
+    const comp=new Map();
+    tris.forEach(function(tr){
+      const r=find(tr.id);
+      const pos=longs[tr.li].geometry.attributes.position;
+      const index=longs[tr.li].geometry.index ? longs[tr.li].geometry.index.array : null;
+      let c=comp.get(r);
+      if(!c){ c={x0:Infinity, x1:-Infinity}; comp.set(r, c); }
+      for(let k=0;k<3;k++){
+        const vi=index ? index[tr.t+k] : (tr.t+k);
+        const x=pos.getX(vi);
+        if(x<c.x0) c.x0=x;
+        if(x>c.x1) c.x1=x;
+      }
+    });
+    const armRoot=new Set();
+    comp.forEach(function(c, r){
+      if(c.x1>=colX0 && c.x0<=colX1) armRoot.add(r);
+    });
+    const armTri=longs.map(function(){ return new Set(); });
+    tris.forEach(function(tr){
+      if(armRoot.has(find(tr.id))) armTri[tr.li].add(tr.t);
+    });
+    const pieces=[];
+    let host=null;
+    shorts.forEach(function(mesh){
+      const bb=mesh.geometry.boundingBox;
+      if(bb.max.x<colX0 || bb.min.x>colX1) return;
+      host=host||mesh.parent;
+      pieces.push(mesh);
+    });
+    longs.forEach(function(mesh, li){
+      const geo=mesh.geometry;
+      const pos=geo.attributes.position;
+      const index=geo.index ? geo.index.array : null;
+      const count=index ? index.length : pos.count;
+      const armSet=armTri[li];
+      if(!armSet.size) return;
+      const armIdx=[], railIdx=[];
+      for(let t=0;t+2<count;t+=3){
+        const tri=[
+          index ? index[t] : t,
+          index ? index[t+1] : (t+1),
+          index ? index[t+2] : (t+2)
+        ];
+        (armSet.has(t) ? armIdx : railIdx).push(tri[0], tri[1], tri[2]);
+      }
+      if(!armIdx.length) return;
+      host=host||mesh.parent;
+      if(!railIdx.length){ pieces.push(mesh); return; }
+      // 只保留用到的顶点。否则包围盒仍是整条地轨，滑座会被算到轨道中心。
+      const pack=function(indices){
+        const map={};
+        const order=[];
+        const out=[];
+        for(let i=0;i<indices.length;i++){
+          const vi=indices[i];
+          let ni=map[vi];
+          if(ni===undefined){ ni=order.length; map[vi]=ni; order.push(vi); }
+          out.push(ni);
+        }
+        const ng=new T.BufferGeometry();
+        Object.keys(geo.attributes).forEach(function(name){
+          const attr=geo.attributes[name];
+          const item=attr.itemSize;
+          const src=attr.array;
+          const arr=new Float32Array(order.length*item);
+          for(let i=0;i<order.length;i++){
+            const b=order[i]*item;
+            const d=i*item;
+            for(let k=0;k<item;k++) arr[d+k]=src[b+k];
+          }
+          ng.setAttribute(name, new T.BufferAttribute(arr, item, attr.normalized));
+        });
+        ng.setIndex(out);
+        ng.computeBoundingBox();
+        ng.computeBoundingSphere();
+        return ng;
+      };
+      const railGeo=pack(railIdx);
+      const armGeo=pack(armIdx);
+      mesh.geometry=railGeo;
+      geo.dispose();
+      const armMesh=new T.Mesh(armGeo, mesh.material);
+      armMesh.name=(mesh.name||'arm')+'-body';
+      armMesh.castShadow=!!mesh.castShadow;
+      armMesh.receiveShadow=!!mesh.receiveShadow;
+      mesh.parent.add(armMesh);
+      pieces.push(armMesh);
+    });
+    if(!host || !pieces.length) return;
+    const arm=new T.Group();
+    arm.name='robot-carriage';
+    host.add(arm);
+    host.updateMatrixWorld(true);
+    pieces.forEach(function(m){ arm.attach(m); });
+    g.userData._carriage={
+      group:arm,
+      parts:[{obj:arm, x0:arm.position.x}],
+      offset:0,
+      goal:0
+    };
+    this._placeCarriage(null);
+  }
+
+  /** worldX 为空时停在地轨左端。立刻到位，不播放滑动。 */
+  _placeCarriage(worldX){
+    const g=this.deviceGroups.robot || this.deviceGroups.gn_robot;
+    const c=g && g.userData._carriage;
+    const root=g && g.userData.modelRoot;
+    if(!c || !root) return;
+    const lead=c.parts[0].obj;
+    lead.updateWorldMatrix(true, false);
+    const k=lead.matrixWorld.elements[0] || 1;
+    let min=Infinity, max=-Infinity;
+    c.parts.forEach(function(p){
+      const bb=new T.Box3().setFromObject(p.obj);
+      if(bb.min.x<min) min=bb.min.x;
+      if(bb.max.x>max) max=bb.max.x;
+    });
+    const center=(min+max)/2;
+    const rest=center - c.offset*k;
+    const half=Math.max(8, (max-min)/2);
+    const rail=new T.Box3().setFromObject(root);
+    let dest=worldX==null ? rail.min.x+half : worldX;
+    if(rail.max.x>rail.min.x) dest=Math.max(rail.min.x+half, Math.min(rail.max.x-half, dest));
+    const off=(dest-rest)/k;
+    c.offset=off;
+    c.goal=off;
+    c.parts.forEach(function(p){ p.obj.position.x=p.x0+off; });
+  }
+
+  /** 新的一次运行开始时清空排队，滑座留在原地。 */
+  resetRobotRoute(){
+    this._robotQueue=[];
+    this._robotTargetKey=null;
+    this._robotRetarget=false;
+  }
+
+  /** 机械臂自己不作为目标。步骤来得比滑动快时先排队，到站后再去下一台。 */
+  setRobotTarget(key){
+    if(!key || key==='robot' || key==='gn_robot') return;
+    if(!this._robotQueue) this._robotQueue=[];
+    const last=this._robotQueue.length ? this._robotQueue[this._robotQueue.length-1] : this._robotTargetKey;
+    if(last===key) return;
+    if(!this._robotTargetKey){
+      this._robotTargetKey=key;
+      this._robotRetarget=true;
+      return;
+    }
+    this._robotQueue.push(key);
+  }
+
+  _tickRobotSlide(){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    const c=g && g.userData._carriage;
+    if(!c || !c.parts.length) return;
+    const now=this.clock.getElapsedTime();
+    const dt=Math.min(0.05, Math.max(0, now-(this._robotT==null?now:this._robotT)));
+    this._robotT=now;
+    const lead=c.parts[0].obj;
+    lead.updateWorldMatrix(true, false);
+    const k=lead.matrixWorld.elements[0] || 1;
+    if(this._robotRetarget){
+      this._robotRetarget=false;
+      const tgt=this._robotTargetKey && this.deviceGroups[this._robotTargetKey];
+      if(tgt){
+        let min=Infinity, max=-Infinity;
+        c.parts.forEach(function(p){
+          const bb=new T.Box3().setFromObject(p.obj);
+          if(bb.min.x<min) min=bb.min.x;
+          if(bb.max.x>max) max=bb.max.x;
+        });
+        const center=(min+max)/2;
+        const rest=center - c.offset*k;
+        let dest=tgt.position.x;
+        const root=g.userData.modelRoot;
+        if(root){
+          const rail=new T.Box3().setFromObject(root);
+          const half=Math.max(8, (max-min)/2);
+          if(rail.max.x>rail.min.x) dest=Math.max(rail.min.x+half, Math.min(rail.max.x-half, dest));
+        }
+        c.goal=(dest-rest)/k;
+      }
+    }
+    if(this._robotHold) return;
+    const gap=c.goal-c.offset;
+    if(Math.abs(gap)<0.02){
+      c.offset=c.goal;
+      if(c.arrivedAt==null) c.arrivedAt=now;
+      const q=this._robotQueue;
+      if(q && q.length && now-c.arrivedAt>=0.35){
+        this._robotTargetKey=q.shift();
+        this._robotRetarget=true;
+        c.arrivedAt=null;
+      }
+    } else {
+      c.arrivedAt=null;
+      const step=(360/Math.abs(k))*dt;
+      c.offset += Math.max(-step, Math.min(step, gap));
+    }
+    c.parts.forEach(function(p){ p.obj.position.x=p.x0+c.offset; });
+  }
+
   /** 前排放六轴机械臂，后排放其余设备（从左到右，间隔 0.5 m）。
    *  机械臂长度拉到与后排两端对齐。每次模型到货后重排一次。 */
   _lineUpDevices(){
@@ -904,6 +1171,12 @@ class World3D {
     if(this.robotGroup && !this._avatarPlaced){
       this.robotGroup.position.set(0,0,0);
       this._avatarPlaced=true;
+    }
+    this._bindRobotCarriage();
+    const arm=this.deviceGroups.robot || this.deviceGroups.gn_robot;
+    if(arm && arm.userData._carriage){
+      if(this._robotTargetKey) this._robotRetarget=true;
+      else this._placeCarriage(null);
     }
     return {total, depth, spans:spans.map(s=>({key:s.key,x:Math.round(s.x),z:Math.round(s.z),w:Math.round(s.w)}))};
   }
@@ -1470,6 +1743,7 @@ class World3D {
     // 空闲渲染（app.js 未接管时）
     if(this._selfAnimate){
       const t=this.clock.getElapsedTime();
+      this._tickRobotSlide();
       if(this.controls) this.controls.update();
       if(this.robotGroup){
         this.robotGroup.position.y=Math.sin(t*1.5)*.8;
