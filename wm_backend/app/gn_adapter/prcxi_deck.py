@@ -187,6 +187,25 @@ _SEMANTIC_OVERRIDE: Dict[int, str] = {
 }
 
 
+def slot_of_name(name: str) -> Optional[int]:
+    """只有资源名、没有板位号时，按历史占用推定板位（台面语义优先，否则取出现最多的板位）。
+
+    这是旧工作流的兜底：同一个资源名在不同工作流里放过不同板位，推定结果可能不是
+    这一步真正要去的位置。编辑器点选板位时会把 slot 一起写进资源字典，执行时优先用 slot。
+    """
+    if not name:
+        return None
+    for slot, nm in _SEMANTIC_OVERRIDE.items():
+        if nm == name:
+            return int(slot)
+    best_slot, best_cnt = None, -1
+    for slot, items in _OCC_EVIDENCE.items():
+        for nm, cnt in items or []:
+            if nm == name and int(cnt) > best_cnt:
+                best_slot, best_cnt = int(slot), int(cnt)
+    return best_slot
+
+
 def _occ_table() -> Dict[int, List[Dict[str, Any]]]:
     out: Dict[int, List[Dict[str, Any]]] = {}
     for slot, items in sorted(_OCC_EVIDENCE.items()):
@@ -461,6 +480,9 @@ def snapshot(process: Optional[str] = None, action: Optional[str] = None) -> Dic
     return {
         "ok": True,
         "device": "PRCXI",
+        # 只有资源名的旧条目按名字推定到哪个板位（与执行时的兜底一致，供编辑器显示）
+        "nameSlots": {r["name"]: slot_of_name(r["name"]) for r in RESOURCES
+                      if slot_of_name(r["name"]) is not None},
         "deckModel": DECK_MODEL,
         "unilabDeck": UNILAB_DECK,
         "rows": ROWS, "cols": COLS, "total": TOTAL,

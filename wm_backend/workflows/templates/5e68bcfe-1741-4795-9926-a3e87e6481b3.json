@@ -1538,7 +1538,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_96_DeepWell_3",
               "name": "PRCXI_96_DeepWell_3",
-              "uuid": "f260b8ba-a629-42ea-8340-548d765b4479"
+              "uuid": "f260b8ba-a629-42ea-8340-548d765b4479",
+              "slot": 8
             }
           ],
           "asp_vols": [
@@ -4103,7 +4104,8 @@
             {
               "id": "/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_96_DeepWell_3",
               "name": "PRCXI_96_DeepWell_3",
-              "uuid": "f260b8ba-a629-42ea-8340-548d765b4479"
+              "uuid": "f260b8ba-a629-42ea-8340-548d765b4479",
+              "slot": 14
             }
           ],
           "asp_vols": [
