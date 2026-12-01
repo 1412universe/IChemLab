@@ -632,30 +632,42 @@ class WorkflowRun:
         return resource_lock_plan(list(self.nodes.values()))
 
     # ---- 主循环 ----
-    def _sim_lock_plc(self):
-        """仿真档的锁紧 PLC。真机档和 dry 不走这里。"""
-        if self.mode != "real" or getattr(self.dispatcher, "action_mode", "") != "simulate":
+    _LOCK_FB_NODES = (
+        ("x", "Lock_XPosFB"),
+        ("y", "Lock_YPosFB"),
+        ("z1", "Lock_Z1PosFB"),
+        ("z2", "Lock_Z2PosFB"),
+    )
+
+    def _lock_device(self):
+        """仿真或真机运行里的锁紧设备。dry 不读。读失败不在这里记死，下次再试。"""
+        if self.mode != "real":
             return None
-        cached = getattr(self, "_sim_lock_plc_inst", None)
+        if getattr(self.dispatcher, "action_mode", "") not in ("simulate", "real"):
+            return None
+        cached = getattr(self, "_lock_device_inst", None)
         if cached is False:
             return None
         if cached is not None:
             return cached
-        plc = None
         try:
             dev = self.dispatcher.station.open("gn_locking_mechanism")
-            plc = getattr(dev, "plc", None)
         except Exception:
-            plc = None
-        if plc is None or not hasattr(plc, "lock_axis_feedback"):
-            self._sim_lock_plc_inst = False
+            self._lock_device_inst = False
             return None
-        self._sim_lock_plc_inst = plc
-        return plc
+        if dev is None:
+            self._lock_device_inst = False
+            return None
+        self._lock_device_inst = dev
+        return dev
 
     def _home_sim_lock(self) -> None:
-        plc = self._sim_lock_plc()
-        if plc is None:
+        """只有仿真档在开跑时把四轴反馈清回 0。真机只读，不动点位。"""
+        if getattr(self.dispatcher, "action_mode", "") != "simulate":
+            return
+        dev = self._lock_device()
+        plc = getattr(dev, "plc", None) if dev is not None else None
+        if plc is None or not hasattr(plc, "home_lock_axes"):
             return
         try:
             plc.home_lock_axes()
@@ -663,13 +675,31 @@ class WorkflowRun:
             pass
 
     def _lock_fb(self):
-        plc = self._sim_lock_plc()
-        if plc is None:
+        dev = self._lock_device()
+        if dev is None:
             return None
+        last = getattr(self, "_lock_fb_last", None)
+        if getattr(self.dispatcher, "action_mode", "") == "simulate":
+            plc = getattr(dev, "plc", None)
+            if plc is None or not hasattr(plc, "lock_axis_feedback"):
+                return last
+            try:
+                fb = plc.lock_axis_feedback()
+            except Exception:
+                return last
+            self._lock_fb_last = fb
+            return fb
+        fb = {}
         try:
-            return plc.lock_axis_feedback()
+            for key, node in self._LOCK_FB_NODES:
+                value = dev.get_node_value(node, force_read=True)
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError(node)
+                fb[key] = int(value)
         except Exception:
-            return None
+            return last
+        self._lock_fb_last = fb
+        return fb
 
     def start(self) -> None:
         if self._plane is not None:
