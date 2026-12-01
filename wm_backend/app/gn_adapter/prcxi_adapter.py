@@ -453,9 +453,9 @@ def build_steps(action: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
         if not (1 <= src <= 16 and 1 <= dst <= 16):
             raise ValueError("move_plate 板位号越界：from=%d to=%d（合法 1..16）" % (src, dst))
         for _name, _n in (("from", src), ("to", dst)):
-            if _n in (3, 4):
+            if _n in (9, 13):
                 raise ValueError(
-                    "move_plate %s=T%s 夹爪行程不覆盖（停用），请改用 T9（震荡）或 T16（中转）等可达位"
+                    "move_plate %s=T%s 空位不覆盖。T3、T4 可用，请改用其它板位"
                     % (_name, _n)
                 )
 

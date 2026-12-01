@@ -38787,7 +38787,8 @@ window.GN_NODE_LIBRARY = {
         "tip",
         "transfer",
         "spare",
-        "sonic"
+        "sonic",
+        "trash"
        ],
        "multi": true
       },
@@ -39481,7 +39482,8 @@ window.GN_NODE_LIBRARY = {
         "tip",
         "transfer",
         "spare",
-        "sonic"
+        "sonic",
+        "trash"
        ],
        "multi": true
       },
