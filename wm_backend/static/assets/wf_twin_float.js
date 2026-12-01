@@ -111,7 +111,7 @@
         await loadScript('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/renderers/CSS2DRenderer.js');
       }
       if (!window.World3D) {
-        await loadScript('assets/world3d.js?v=20261129x');
+        await loadScript('assets/world3d.js?v=20261201e');
       }
       if (!THREE.GLTFLoader) {
         await loadScript('assets/vendor/GLTFLoader.js');
@@ -453,6 +453,9 @@
     if (world.setDeviceAct) {
       try { world.setDeviceAct(runningActs(by)); } catch (e) { }
     }
+    if (world.setLockFeedback) {
+      try { world.setLockFeedback(lastSnap && lastSnap.lock_fb); } catch (e) { }
+    }
   }
 
   // 只有这几台的模型能做出对应动作。步骤在跑时才点亮。
@@ -483,7 +486,14 @@
     if (dev === 'gn_vacuum_oven' && cmd === 100) return 'lift';
     if (dev === 'gn_solid_weighing' && cmd === 7) return 'door';
     if ((dev === 'gn_rotary_stack' || dev === 'gn_stack') && (cmd === 1 || cmd === 2 || cmd === 5 || cmd === 7)) return 'spin';
-    if (dev === 'gn_locking_mechanism' && (cmd === 1 || cmd === 2)) return 'slide';
+    if (dev === 'gn_locking_mechanism') {
+      var lockAct = {
+        1: 'x-', 2: 'x+', 3: 'y-', 4: 'y+', 5: 'z1-', 6: 'z1+', 7: 'z2-', 8: 'z2+',
+        9: 'grip', 10: 'ungrip', 11: 'spin', 12: 'unspin', 13: 'grip', 14: 'ungrip',
+        15: 'spin', 16: 'home'
+      };
+      return lockAct[cmd] || null;
+    }
     if (dev === 'gn_quick_carrier_exchange' && (cmd === 1 || cmd === 2)) return 'slide';
     return null;
   }
@@ -556,6 +566,7 @@
   function onStart() {
     ensureDom();
     show();
+    lastSnap = null;
     lastByKey = {};
     activeKey = null;
     if (world && world.resetRobotRoute) {

@@ -632,9 +632,49 @@ class WorkflowRun:
         return resource_lock_plan(list(self.nodes.values()))
 
     # ---- 主循环 ----
+    def _sim_lock_plc(self):
+        """仿真档的锁紧 PLC。真机档和 dry 不走这里。"""
+        if self.mode != "real" or getattr(self.dispatcher, "action_mode", "") != "simulate":
+            return None
+        cached = getattr(self, "_sim_lock_plc_inst", None)
+        if cached is False:
+            return None
+        if cached is not None:
+            return cached
+        plc = None
+        try:
+            dev = self.dispatcher.station.open("gn_locking_mechanism")
+            plc = getattr(dev, "plc", None)
+        except Exception:
+            plc = None
+        if plc is None or not hasattr(plc, "lock_axis_feedback"):
+            self._sim_lock_plc_inst = False
+            return None
+        self._sim_lock_plc_inst = plc
+        return plc
+
+    def _home_sim_lock(self) -> None:
+        plc = self._sim_lock_plc()
+        if plc is None:
+            return
+        try:
+            plc.home_lock_axes()
+        except Exception:
+            pass
+
+    def _lock_fb(self):
+        plc = self._sim_lock_plc()
+        if plc is None:
+            return None
+        try:
+            return plc.lock_axis_feedback()
+        except Exception:
+            return None
+
     def start(self) -> None:
         if self._plane is not None:
             return
+        self._home_sim_lock()
         self.started_at = time.time()
         self._emit("start", None, {"mode": self.mode, "speed": self._speed,
                                    "dispatcher": self.dispatcher.name,
@@ -746,7 +786,7 @@ class WorkflowRun:
 
     # ---- 快照（供 HTTP / SSE） ----
     def snapshot(self) -> Dict[str, Any]:
-        return {
+        out = {
             "run_id": self.run_id,
             "workflow_name": self.workflow_name,
             "mode": self.mode,
@@ -765,6 +805,10 @@ class WorkflowRun:
             "errors": self.errors,
             "summary": self.summary(),
         }
+        fb = self._lock_fb()
+        if fb is not None:
+            out["lock_fb"] = fb
+        return out
 
     def summary(self) -> Dict[str, Any]:
         c: Dict[str, int] = {}

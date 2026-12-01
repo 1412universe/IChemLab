@@ -770,6 +770,7 @@ def workflow_run_stream(run_id: str, interval: float = 0.25):
     def _gen():
         last_len = -1
         last_states = None
+        last_fb = None
         try:
             yield "event: hello\ndata: %s\n\n" % json.dumps(
                 {"run_id": run_id, "mode": r.mode, "dispatcher": r.dispatcher.name,
@@ -777,9 +778,12 @@ def workflow_run_stream(run_id: str, interval: float = 0.25):
             while True:
                 snap = r.snapshot()
                 states_key = json.dumps(snap["states"], sort_keys=True)
-                if len(snap["events"]) != last_len or states_key != last_states:
+                fb_key = json.dumps(snap.get("lock_fb"), sort_keys=True)
+                if (len(snap["events"]) != last_len or states_key != last_states
+                        or fb_key != last_fb):
                     last_len = len(snap["events"])
                     last_states = states_key
+                    last_fb = fb_key
                     yield "event: snapshot\ndata: %s\n\n" % json.dumps(snap, ensure_ascii=False)
                 if r.finished:
                     yield "event: done\ndata: %s\n\n" % json.dumps(

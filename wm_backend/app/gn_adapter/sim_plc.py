@@ -93,6 +93,22 @@ _RELATIVE_POS_FB: Dict[str, str] = {
     "Robot_XPosSet": "Robot_XPosFB",
 }
 
+# 锁紧四轴。点位表的位置是脉冲，没有脉冲/毫米换算。
+# 仿真把有符号 Int16 的满量程当成整段行程：向左 = -32767，向右 = +32767，复位 = 0。
+# 本条指令如果写了对应 PosSet，反馈取这个绝对脉冲，不再走到端点。
+_LOCK_TRAVEL = 32767
+_LOCK_AXIS_CMD = {
+    1: ("Lock_XPosFB", "Lock_XPosSet", -1),
+    2: ("Lock_XPosFB", "Lock_XPosSet", 1),
+    3: ("Lock_YPosFB", "Lock_YPosSet", -1),
+    4: ("Lock_YPosFB", "Lock_YPosSet", 1),
+    5: ("Lock_Z1PosFB", "Lock_Z1PosSet", -1),
+    6: ("Lock_Z1PosFB", "Lock_Z1PosSet", 1),
+    7: ("Lock_Z2PosFB", "Lock_Z2PosSet", -1),
+    8: ("Lock_Z2PosFB", "Lock_Z2PosSet", 1),
+}
+_LOCK_FB_NODES = ("Lock_XPosFB", "Lock_YPosFB", "Lock_Z1PosFB", "Lock_Z2PosFB")
+
 # 温度反馈位的待机基调：温控设备上电未设定时，探头测的是环境温度
 # （真实 PLC 的 TempFB 此时报的就是室温，不是 0）。设定过之后仍走
 # 写入缓存 / SET 孪生路径 —— 本值只兜「从未写过」的底。
@@ -161,6 +177,9 @@ class SimulatedPlc:
     def __init__(self, *args: Any, **kwargs: Any):
         self._lock = threading.RLock()
         self._writes: Dict[str, Any] = {}
+        self._write_seq = 0
+        self._write_gen: Dict[str, int] = {}
+        self._lock_cmd_gen = 0
         self._triggered: Dict[str, bool] = {}
         self._busy_until: Dict[str, float] = {}
         self._write_count = 0
@@ -236,8 +255,12 @@ class SimulatedPlc:
     # ---------------------------------------------------------------- 写
     def set_node_value(self, name: str, value: Any) -> bool:
         with self._lock:
+            self._write_seq += 1
             self._writes[name] = value
+            self._write_gen[name] = self._write_seq
             self._write_count += 1
+            if name == "Lock_CmdTrig" and value:
+                self._apply_lock_axis(int(self._writes.get("Lock_CmdType") or 0))
             # 机械手 X 小车的 Set 是**相对距离**（驱动 docstring：读当前 X →
             # 距离 = 目标绝对坐标 − 当前 → 写距离到 Robot_XPosSet），而 FB 报的是
             # 绝对坐标。真机 PLC 移动小车后 FB 自然变成新绝对坐标；镜像模型没有
@@ -268,6 +291,39 @@ class SimulatedPlc:
         if note:
             note(name, value, True, "")
         return True
+
+    def _apply_lock_axis(self, cmd: int) -> None:
+        """锁紧轴指令触发后，把位置反馈写成移动后的脉冲。调用方已持有 _lock。"""
+        if cmd == 16:
+            for node in _LOCK_FB_NODES:
+                self._writes[node] = 0
+            self._lock_cmd_gen = self._write_seq
+            return
+        spec = _LOCK_AXIS_CMD.get(cmd)
+        if spec is None:
+            self._lock_cmd_gen = self._write_seq
+            return
+        fb, set_node, sign = spec
+        raw = self._writes.get(set_node)
+        gen = self._write_gen.get(set_node, -1)
+        if (gen > self._lock_cmd_gen and isinstance(raw, (int, float))
+                and not isinstance(raw, bool)):
+            self._writes[fb] = int(raw)
+        else:
+            self._writes[fb] = sign * _LOCK_TRAVEL
+        self._lock_cmd_gen = self._write_seq
+
+    def home_lock_axes(self) -> None:
+        """一次仿真运行开始时，四根轴回到 0。此前写下的 PosSet 不再当成这一步的目标。"""
+        for node in _LOCK_FB_NODES:
+            self.set_node_value(node, 0)
+        with self._lock:
+            self._lock_cmd_gen = self._write_seq
+
+    def lock_axis_feedback(self) -> Dict[str, int]:
+        """当前四轴位置反馈（脉冲）。模型按 -fb/32767 摆到向左为正。"""
+        keys = ("x", "y", "z1", "z2")
+        return {k: int(self.get_node_value(n) or 0) for k, n in zip(keys, _LOCK_FB_NODES)}
 
     def write(self, name: str, value: Any) -> bool:
         return self.set_node_value(name, value)

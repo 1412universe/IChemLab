@@ -472,7 +472,7 @@ function getSize(t){ return SIZE_TABLE[t]||[40,35]; }
 const MODEL_FILES={
   // 页面从网站根路径打开，相对 models/ 会请求到 /models/ 并 404。文件在 /static/models/。
   oven:'/static/models/oven.glb',
-  lock:'/static/models/lock.glb',
+  lock:'/static/models/lock.glb?v=20261201a',
   quick:'/static/models/quick.glb',
   // 离心机模型暂缺，继续用程序化几何体
   vacuum:'/static/models/vacuum.glb',
@@ -750,9 +750,11 @@ class World3D {
         root.position.set(0,0,0);
         root.rotation.set(0,0,0);
         root.scale.set(1,1,1);
-        const poseName=(url.split('/').pop()||'').replace('.glb','');
+        const poseName=(url.split('/').pop()||'').split('?')[0].replace(/\.glb$/,'');
         const pose=MODEL_POSE[key] || MODEL_POSE[poseName];
         if(pose) root.rotation.set(pose[0], pose[1], pose[2]);
+        // 锁紧这份是米制装配。其他工站的模型已经按约 69 单位/米导出。
+        if(key==='lock' || key==='gn_lock') root.scale.setScalar(68.97);
         root.updateMatrixWorld(true);
         let bb=new T.Box3().setFromObject(root);
         const size=bb.getSize(new T.Vector3());
@@ -1105,8 +1107,97 @@ class World3D {
   }
 
   /**
+   * 锁紧是装配树：X 带动 Y 梁，Y 带动滑块和双联 Z，
+   * Z1 是电爪、Z2 是电批。夹爪开合、电批旋转挂在对应轴上。
+   * 导轨、底座和板位留在模型里。
+   */
+  _bindLockRig(){
+    const g=this.deviceGroups && this.deviceGroups.lock;
+    if(!g || g.userData._motion || !g.userData.modelRoot) return false;
+    const found={};
+    g.userData.modelRoot.traverse(function(o){ if(o.name && !found[o.name]) found[o.name]=o; });
+    const yMod=found['0602-D366-锁紧机构-Y轴模组-3'];
+    const slider=found['0602-D366-锁紧机构-滑块连接组件'];
+    const zMod=found['0602-D366-锁紧机构-双联Z轴模组-11'];
+    const grip=found['0602-D366-锁紧机构-标准版电爪'];
+    const driver=found['0602-D366-锁紧机构-电批模组-D297'];
+    if(!yMod || !slider || !zMod || !grip || !driver) return false;
+    const xP=new T.Group(), yP=new T.Group(), z1P=new T.Group(), z2P=new T.Group();
+    g.add(xP); xP.add(yP); yP.add(z1P); yP.add(z2P);
+    g.updateMatrixWorld(true);
+    const take=function(pivot, node){ if(node) pivot.attach(node); };
+    take(z1P, grip);
+    take(z1P, found['J01760018 夹爪连接板-D366']);
+    take(z1P, found['J01760020 夹爪安装板-D366']);
+    take(z1P, found['J01760017 动子滑块-D366']);
+    take(z2P, driver);
+    take(z2P, found['J01760017 动子滑块-D366-02']);
+    g.updateMatrixWorld(true);
+    const bits=[];
+    z2P.traverse(function(o){
+      if(!o.isMesh || !o.name) return;
+      if(o.name.indexOf('批头')>=0 || o.name.indexOf('电批-骐鹏')>=0) bits.push(o);
+    });
+    let spinP=null;
+    if(bits.length){
+      let bb=null;
+      const self=this;
+      bits.forEach(function(o){
+        const b=self._groupBox(o, g);
+        if(b) bb=bb?bb.union(b):b.clone();
+      });
+      spinP=new T.Group();
+      if(bb) spinP.position.set((bb.min.x+bb.max.x)/2, (bb.min.y+bb.max.y)/2, (bb.min.z+bb.max.z)/2);
+      z2P.add(spinP);
+      g.updateMatrixWorld(true);
+      bits.forEach(function(o){ spinP.attach(o); });
+    }
+    take(yP, slider);
+    take(yP, zMod);
+    take(xP, yMod);
+    g.updateMatrixWorld(true);
+    const fingerGroups={};
+    z1P.traverse(function(o){
+      if(!o.isMesh || !o.name || o.name.indexOf('夹爪手指')<0) return;
+      const key=o.name.replace(/_\d+$/, '');
+      (fingerGroups[key] || (fingerGroups[key]=[])).push(o);
+    });
+    const grips=[];
+    const selfBox=this;
+    Object.keys(fingerGroups).forEach(function(key){
+      const parts=fingerGroups[key].map(function(o){
+        const b=selfBox._groupBox(o, g);
+        return {o:o, cx:b ? (b.min.x+b.max.x)/2 : 0};
+      });
+      let min=Infinity, max=-Infinity;
+      parts.forEach(function(p){ if(p.cx<min) min=p.cx; if(p.cx>max) max=p.cx; });
+      const mid=(min+max)/2;
+      [-1, 1].forEach(function(side){
+        const list=parts.filter(function(p){ return side<0 ? p.cx<mid : p.cx>=mid; });
+        if(!list.length) return;
+        const cx=list.reduce(function(s,p){ return s+p.cx; }, 0)/list.length;
+        const pivot=new T.Group();
+        z1P.add(pivot);
+        g.updateMatrixWorld(true);
+        list.forEach(function(p){ pivot.attach(p.o); });
+        grips.push({pivot:pivot, rest:pivot.position.x, delta:(mid-cx)*0.72});
+      });
+    });
+    g.userData._motion=true;
+    this._motions.lock={
+      kind:'rig', want:null, live:false, started:null,
+      x:{pivot:xP, rest:0, travel:-18, value:0, prop:'x'},
+      y:{pivot:yP, rest:0, travel:-14, value:0, prop:'z'},
+      z1:{pivot:z1P, rest:0, travel:-12, value:0, prop:'y'},
+      z2:{pivot:z2P, rest:0, travel:-12, value:0, prop:'y'},
+      grips:grips, gripValue:0, spin:spinP, spinAngle:0
+    };
+    return true;
+  }
+
+  /**
    * 现有模型没有骨骼。只给能单独切开的刚体动作：
-   * 堆栈转盘绕竖轴转，锁紧/快换活动块沿 X 平移，
+   * 堆栈转盘绕竖轴转，锁紧按装配节点走轴，快换活动块沿 X 平移，
    * 烘箱和固体加样的门绕竖轴打开，真空烘箱的升降门上移。
    */
   _bindStationMotions(){
@@ -1323,7 +1414,7 @@ class World3D {
       self._motions[key]={kind:'door', pivot:hinge, open:-1.15, value:0, want:null, live:false, started:null};
     };
     bindSpin('stack');
-    bindSlide('lock', -18);
+    if(!self._bindLockRig()) bindSlide('lock', -18);
     bindSlide('quick', -16);
     bindLift('vacuum', 'color(Legacy)-6');
     bindNamedDoor('solid', ['clear glass', 'clear glass_clonedChild']);
@@ -1351,10 +1442,75 @@ class World3D {
     const self=this;
     Object.keys(ms).forEach(function(k){
       const m=ms[k];
-      m.want=null; m.live=false; m.started=null; m.value=0;
+      m.want=null; m.live=false; m.started=null; m.value=0; m.fb=null;
       if(m.kind==='spin'){ m.angle=0; m.pivot.rotation.y=0; }
+      else if(m.kind==='rig') self._applyLockRig(m, true);
       else self._applyStationMotion(m);
     });
+  }
+
+  /** 仿真/真机位置反馈（脉冲）。有这份数据时四根轴只跟它走，不再跟步骤口令。 */
+  setLockFeedback(fb){
+    const m=this._motions && this._motions.lock;
+    if(!m || m.kind!=='rig') return;
+    m.fb=(fb && typeof fb==='object') ? fb : null;
+  }
+
+  _tickLockRig(m, dt){
+    const w=m.want;
+    const ease=Math.min(1, dt*3.5);
+    const fb=m.fb;
+    if(fb){
+      // 与 sim_plc._LOCK_TRAVEL 同一把尺：负脉冲 = 向左 = 通道值 +1
+      const FULL=32767;
+      const map=function(v){
+        const n=Number(v);
+        if(!isFinite(n)) return 0;
+        return Math.max(-1, Math.min(1, -n/FULL));
+      };
+      const goals={x:map(fb.x), y:map(fb.y), z1:map(fb.z1), z2:map(fb.z2)};
+      ['x','y','z1','z2'].forEach(function(k){
+        const c=m[k];
+        c.value+=(goals[k]-c.value)*ease;
+        c.pivot.position[c.prop]=c.rest+c.travel*c.value;
+      });
+    } else if(w!=='hold'){
+      const goal=function(neg, pos){ return w===neg ? 1 : w===pos ? -1 : 0; };
+      const goals={
+        x:goal('x-','x+'), y:goal('y-','y+'), z1:goal('z1-','z1+'), z2:goal('z2-','z2+')
+      };
+      ['x','y','z1','z2'].forEach(function(k){
+        const c=m[k];
+        c.value+=(goals[k]-c.value)*ease;
+        c.pivot.position[c.prop]=c.rest+c.travel*c.value;
+      });
+    }
+    if(w==='hold'){
+      m.z2.pivot.position[m.z2.prop]=m.z2.rest+m.z2.travel*m.z2.value;
+      if(m.spin) m.spin.rotation.y=m.spinAngle;
+      return;
+    }
+    const gripGoal=w==='grip' ? 1 : w==='ungrip' ? -0.45 : 0;
+    m.gripValue+=(gripGoal-m.gripValue)*ease;
+    m.grips.forEach(function(f){ f.pivot.position.x=f.rest+f.delta*m.gripValue; });
+    if(w==='spin') m.spinAngle+=5*dt;
+    else if(w==='unspin') m.spinAngle-=5*dt;
+    else m.spinAngle+=(0-m.spinAngle)*ease;
+    if(m.spin) m.spin.rotation.y=m.spinAngle;
+    const dip=(w==='spin' || w==='unspin') ? -8 : 0;
+    m.z2.pivot.position[m.z2.prop]=m.z2.rest+m.z2.travel*m.z2.value+dip;
+  }
+
+  _applyLockRig(m){
+    ['x','y','z1','z2'].forEach(function(k){
+      const c=m[k];
+      c.value=0;
+      c.pivot.position[c.prop]=c.rest;
+    });
+    m.gripValue=0;
+    m.grips.forEach(function(f){ f.pivot.position.x=f.rest; });
+    m.spinAngle=0;
+    if(m.spin) m.spin.rotation.y=0;
   }
 
   _applyStationMotion(m){
@@ -1373,13 +1529,16 @@ class World3D {
     Object.keys(ms).forEach(function(k){
       const m=ms[k];
       if(!m.live && m.started!=null && now-m.started>=1.7){
-        m.want=null; m.started=null;
+        if(m.kind==='rig'){ if(m.want && m.want!=='hold') m.want='hold'; }
+        else m.want=null;
+        m.started=null;
       }
       if(m.kind==='spin'){
         if(m.want) m.angle+=2.8*dt;
         m.pivot.rotation.y=m.angle;
         return;
       }
+      if(m.kind==='rig'){ self._tickLockRig(m, dt); return; }
       const goal=m.want?1:0;
       m.value+=(goal-m.value)*Math.min(1, dt*3.5);
       self._applyStationMotion(m);
