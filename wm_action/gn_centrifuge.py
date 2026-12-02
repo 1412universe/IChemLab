@@ -70,6 +70,19 @@ BALANCE_ASPIRATE_TARGET = 16
 BALANCE_DISPENSE_SOURCE = 16
 BALANCE_DISPENSE_TARGET = 2
 BALANCE_VOLUME_CAP_UL = 1250.0
+# 自动配平：样品 m0、配平 m1 写到工作流后端 data/balance.txt，供 9320 移液读取。
+BALANCE_RECORD_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "wm_backend",
+    "data",
+    "balance.txt",
+)
+BALANCE_WELL_COUNT = 96
+# m1>m0：T16 吸、T7 放；m1<m0：T7 吸、T16 放。枪头 T15。每孔体积 = |差值| / 96。
+BALANCE_SAMPLE_HEAVY_SOURCE = 7
+BALANCE_SAMPLE_HEAVY_TARGET = 16
+BALANCE_COUNTER_HEAVY_SOURCE = 16
+BALANCE_COUNTER_HEAVY_TARGET = 7
 
 # Centrifuge_CmdType（与 CSV 表头一致）
 CENTRIFUGE_CMD_LABELS = {
@@ -85,6 +98,40 @@ CENTRIFUGE_CMD_LABELS = {
     10: "夹爪夹紧",
     11: "配重天平去皮",
 }
+
+
+def plan_sample_balance(sample_g: float, counterweight_g: float) -> dict:
+    """样品 m0、配平 m1。差值 = m1 − m0（水，1 g ≈ 1000 μL），每孔 = |差值| / 96。
+
+    m1 > m0：T16 吸、T7 放。m1 < m0：T7 吸、T16 放。枪头 T15。
+    """
+    m0 = round(float(sample_g), 2)
+    m1 = round(float(counterweight_g), 2)
+    delta_g = round(m1 - m0, 2)
+    per_well = round(abs(delta_g) * _WATER_UL_PER_GRAM / BALANCE_WELL_COUNT, 1)
+    capped = per_well > BALANCE_VOLUME_CAP_UL
+    if capped:
+        per_well = BALANCE_VOLUME_CAP_UL
+    if delta_g > 0:
+        direction, src, tgt = "m1大于m0", BALANCE_COUNTER_HEAVY_SOURCE, BALANCE_COUNTER_HEAVY_TARGET
+    elif delta_g < 0:
+        direction, src, tgt = "m1小于m0", BALANCE_SAMPLE_HEAVY_SOURCE, BALANCE_SAMPLE_HEAVY_TARGET
+    else:
+        direction, src, tgt, per_well = "相等", None, None, 0.0
+    return {
+        "样品m0": m0,
+        "配平m1": m1,
+        "m0_g": m0,
+        "m1_g": m1,
+        "delta_g": delta_g,
+        "per_well_ul": per_well,
+        "source_slot": src,
+        "target_slot": tgt,
+        "tip_slot": BALANCE_TIP_SLOT,
+        "direction": direction,
+        "capped": capped,
+        "pending": True,
+    }
 
 
 def plan_plate_balance(reaction_g: float, counterweight_g: float) -> dict:
@@ -238,6 +285,45 @@ class CentrifugeDevice(GNStationClient):
             f"离心机：天平差值已写入缓存 {path.name} "
             f"Δg={payload['delta_g']} → ΔV={payload['delta_ul']}μL（水）"
         )
+
+    @staticmethod
+    def _write_balance_record(sample_g: float, counterweight_g: float) -> dict:
+        payload = plan_sample_balance(sample_g, counterweight_g)
+        path = Path(BALANCE_RECORD_PATH)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+        logger.info(
+            "离心机：配平记录已写入 %s 样品m0=%s g 配平m1=%s g 每孔=%sμL %s"
+            % (path, payload["m0_g"], payload["m1_g"], payload["per_well_ul"], payload["direction"])
+        )
+        return payload
+
+    @staticmethod
+    def _write_sample_m0(sample_g: float) -> float:
+        m0 = round(float(sample_g), 2)
+        path = Path(BALANCE_RECORD_PATH)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"样品m0": m0, "m0_g": m0, "pending": False}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+        logger.info("离心机：样品 m0=%.2f g 已写入 %s" % (m0, path))
+        return m0
+
+    @staticmethod
+    def _read_saved_m0() -> float:
+        path = Path(BALANCE_RECORD_PATH)
+        if not path.is_file():
+            raise ValueError("还没有样品 m0，请先称离心机上的板子")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            raise ValueError("balance.txt 读不到样品 m0") from exc
+        if not isinstance(data, dict) or "m0_g" not in data:
+            raise ValueError("balance.txt 里没有样品 m0")
+        return float(data["m0_g"])
 
     @not_action
     def _read_scale_weight_g(self) -> Optional[float]:
@@ -398,6 +484,65 @@ class CentrifugeDevice(GNStationClient):
             "source_slot": src,
             "target_slot": tgt,
             "cache_path": BALANCE_DELTA_CACHE_PATH if plan["volume_ul"] else "",
+        }
+
+    @action(
+        auto_prefix=True,
+        description="离心机天平去皮（cmd11），去皮后等待天平稳定。板子由后面的机械臂节点搬上、搬下。",
+    )
+    def tare_balance(self, timeout: float = 180.0) -> dict:
+        cmd = int(CentrifugeCommand.BALANCE_TARE)
+        label = CENTRIFUGE_CMD_LABELS.get(cmd, "配重天平去皮")
+        res = self._run(cmd, label, setpoints={}, timeout=timeout)
+        if not res.get("success"):
+            raise ValueError(f"{label}失败")
+        logger.info(f"离心机：{label}完成，等待 {_BALANCE_POST_TARE_WAIT_S:.0f}s …")
+        time.sleep(_BALANCE_POST_TARE_WAIT_S)
+        return {"success": True, "message": "天平已去皮"}
+
+    @action(
+        auto_prefix=True,
+        description="读当前天平稳定重量，记为样品 m0，写入 wm_backend/data/balance.txt。调用前机械臂应已把离心机板子放到天平上。",
+    )
+    def read_sample_mass(self, timeout: float = 60.0) -> dict:
+        m0 = self._wait_stable_weight_g(timeout=timeout, description="样品 m0")
+        self._write_sample_m0(m0)
+        return {"success": True, "message": "样品 m0 %.2fg" % m0, "m0_g": m0, "cache_path": BALANCE_RECORD_PATH}
+
+    @action(
+        auto_prefix=True,
+        description=(
+            "读当前天平稳定重量，记为配平 m1，与已保存的样品 m0 求差，"
+            "每孔体积 |m1-m0|/96 写入 wm_backend/data/balance.txt。"
+            "调用前机械臂应已把 9320 的板子放到天平上。"
+        ),
+    )
+    def read_counterweight_mass(self, timeout: float = 60.0) -> dict:
+        m0 = self._read_saved_m0()
+        m1 = self._wait_stable_weight_g(timeout=timeout, description="配平 m1")
+        record = self._write_balance_record(m0, m1)
+        src, tgt = record["source_slot"], record["target_slot"]
+        msg = "样品 m0 %.2fg，配平 m1 %.2fg，每孔 %sμL" % (
+            record["m0_g"], record["m1_g"], record["per_well_ul"],
+        )
+        if src and tgt:
+            msg += "（T15 取枪头，T%s→T%s）" % (src, tgt)
+        else:
+            msg += "；两块板重量相同，不移液"
+        if record["capped"]:
+            msg += "；单孔超出 1250μL，已按上限写入"
+        return {
+            "success": True,
+            "message": msg,
+            "m0_g": record["m0_g"],
+            "m1_g": record["m1_g"],
+            "delta_g": record["delta_g"],
+            "per_well_ul": record["per_well_ul"],
+            "direction": record["direction"],
+            "source_slot": src,
+            "target_slot": tgt,
+            "tip_slot": record["tip_slot"],
+            "cache_path": BALANCE_RECORD_PATH,
         }
 
     @action(auto_prefix=True, description=_EXECUTE_CMD_DOC)

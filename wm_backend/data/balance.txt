@@ -1,0 +1,14 @@
+{
+  "样品m0": 0.0,
+  "配平m1": 0.0,
+  "m0_g": 0.0,
+  "m1_g": 0.0,
+  "delta_g": 0.0,
+  "per_well_ul": 0.0,
+  "source_slot": null,
+  "target_slot": null,
+  "tip_slot": 15,
+  "direction": "相等",
+  "capped": false,
+  "pending": false
+}

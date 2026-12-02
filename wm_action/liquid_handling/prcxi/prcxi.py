@@ -121,6 +121,18 @@ _CENTRIFUGE_BALANCE_DELTA_CACHE = os.path.normpath(
     )
 )
 _BALANCE_DELTA_MIN_UL = 1.0
+# 自动配平称重写入 wm_backend/data/balance.txt：样品 m0、配平 m1、每孔体积和 T7/T16 方向。
+_BALANCE_RECORD_PATH = os.path.normpath(
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..",
+        "..",
+        "..",
+        "wm_backend",
+        "data",
+        "balance.txt",
+    )
+)
 # 天平缓存为整板质量差（水，1g≈1000μL）。吸/放写同一个体积：
 # Δ>0 吸液 T6→T16，Δ<0 放液 T16→T2，枪头 T15。
 _BALANCE_WELL_COUNT = 96
@@ -4121,6 +4133,39 @@ class PRCXI9300Handler(LiquidHandlerAbstract):
             return None
 
     @staticmethod
+    def _read_balance_record() -> Optional[dict]:
+        path = _BALANCE_RECORD_PATH
+        if not os.path.isfile(path):
+            return None
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.loads(f.read() or "{}")
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            return None
+        if not isinstance(data, dict) or "per_well_ul" not in data:
+            return None
+        if data.get("pending") is False:
+            return None
+        return data
+
+    @staticmethod
+    def _mark_balance_record_done() -> None:
+        path = _BALANCE_RECORD_PATH
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.loads(f.read() or "{}")
+            if isinstance(data, dict):
+                data["pending"] = False
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
+                os.replace(tmp, path)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    @staticmethod
     def _clear_centrifuge_balance_delta_cache() -> None:
         try:
             if os.path.isfile(_CENTRIFUGE_BALANCE_DELTA_CACHE):
@@ -4207,6 +4252,61 @@ class PRCXI9300Handler(LiquidHandlerAbstract):
         bool,
     ]:
         delta_ul = self._read_centrifuge_balance_delta_ul()
+        record = self._read_balance_record()
+        self._balance_record_pending = False
+        if record is not None:
+            try:
+                well_vol = float(record.get("per_well_ul") or 0)
+            except (TypeError, ValueError):
+                well_vol = 0.0
+            src_slot = record.get("source_slot")
+            tgt_slot = record.get("target_slot")
+            if well_vol < _BALANCE_DELTA_MIN_UL or not src_slot or not tgt_slot:
+                self._mark_balance_record_done()
+                return (
+                    [],
+                    [],
+                    [],
+                    asp_vols,
+                    dis_vols,
+                    asp_flow_rates,
+                    dis_flow_rates,
+                    blow_out_air_volume,
+                    source_slots,
+                    target_slots,
+                    tip_rack_slots,
+                    False,
+                )
+            src_slot = int(src_slot)
+            tgt_slot = int(tgt_slot)
+            vol = round(min(well_vol, _BALANCE_PER_WELL_MAX_UL), 1)
+            src = self._consumable_at_deck_slot(src_slot, prefer_liquid=True)
+            tgt = self._consumable_at_deck_slot(tgt_slot, prefer_liquid=False)
+            tip_slot = int(record.get("tip_slot") or _BALANCE_DEFAULT_TIP_SLOT)
+            tip = self._tip_rack_at_deck_slot(tip_slot)
+            flow = _BALANCE_DEFAULT_FLOW_RATE
+            blow = _BALANCE_DEFAULT_BLOW_OUT_UL
+            direction = record.get("direction") or ""
+            print(
+                f"[PRCXI] 自动配平：{direction} 样品m0={record.get('m0_g')}g "
+                f"配平m1={record.get('m1_g')}g 每孔 {vol:.1f}μL "
+                f"T{src_slot}→T{tgt_slot}，枪头 T{tip_slot}"
+            )
+            self._balance_record_pending = True
+            return (
+                [src],
+                [tgt],
+                [tip],
+                [vol],
+                [vol],
+                [flow],
+                [flow],
+                [blow],
+                [src_slot],
+                [tgt_slot],
+                [tip_slot],
+                True,
+            )
         if delta_ul is None or abs(float(delta_ul)) < _BALANCE_DELTA_MIN_UL:
             return (
                 list(sources),
@@ -4473,7 +4573,11 @@ class PRCXI9300Handler(LiquidHandlerAbstract):
                 mix_tip_touch_offset_x=mix_tip_touch_offset_x,
             )
             if balance_cache_used:
-                self._clear_centrifuge_balance_delta_cache()
+                if getattr(self, "_balance_record_pending", False):
+                    self._mark_balance_record_done()
+                    self._balance_record_pending = False
+                else:
+                    self._clear_centrifuge_balance_delta_cache()
             return res
 
         # === P1 v5：8 通道扁平化 ===
@@ -4640,7 +4744,11 @@ class PRCXI9300Handler(LiquidHandlerAbstract):
             if self.step_mode:
                 await self.run_protocol()
             if balance_cache_used:
-                self._clear_centrifuge_balance_delta_cache()
+                if getattr(self, "_balance_record_pending", False):
+                    self._mark_balance_record_done()
+                    self._balance_record_pending = False
+                else:
+                    self._clear_centrifuge_balance_delta_cache()
             return res
         except Exception:
             # 中途失败（构建期 super().transfer_liquid 或执行期 run_protocol）：清理残留 tip +

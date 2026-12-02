@@ -37,6 +37,7 @@ station.run_node 统一把关；本适配器只负责「翻译与执行」，不
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -405,6 +406,76 @@ def _pos_at(resources: Any, slots: List[int], index: int, fallback_index: int) -
     return _pos_label(resources, fallback_index)
 
 
+def _balance_record_path() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.normpath(os.path.join(here, "..", "..", "data", "balance.txt"))
+
+
+def _read_balance_record() -> Optional[Dict[str, Any]]:
+    path = _balance_record_path()
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.loads(f.read() or "{}")
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("pending") is False:
+        return None
+    if "per_well_ul" not in data and "m0_g" not in data:
+        return None
+    return data
+
+
+def _mark_balance_record_done() -> None:
+    path = _balance_record_path()
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.loads(f.read() or "{}")
+        if not isinstance(data, dict):
+            return
+        data["pending"] = False
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+
+
+def _balance_transfer_params(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """有未消费的配平记录时，改成 T15 枪头、每孔 |m1-m0|/96。
+
+    m1>m0：T16→T7。m1<m0：T7→T16。重量相同返回空字典，调用方改走一次短暂停。
+    """
+    rec = _read_balance_record()
+    if rec is None:
+        return None
+    try:
+        well = float(rec.get("per_well_ul") or 0)
+    except (TypeError, ValueError):
+        well = 0.0
+    src = rec.get("source_slot")
+    tgt = rec.get("target_slot")
+    _mark_balance_record_done()
+    if well < 1.0 or not src or not tgt:
+        return {}
+    well = min(well, 1250.0)
+    out = dict(params)
+    out["asp_vols"] = [well]
+    out["dis_vols"] = [well]
+    out["source_slots"] = [int(src)]
+    out["target_slots"] = [int(tgt)]
+    out["tip_rack_slots"] = [int(rec.get("tip_slot") or 15)]
+    out["tips_type"] = "Tips96"
+    out["asp_flow_rates"] = [300]
+    out["dis_flow_rates"] = [300]
+    out["blow_out_air_volume"] = [20]
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 动作 → 步骤序列 翻译器
 # ---------------------------------------------------------------------------
@@ -415,6 +486,18 @@ def build_steps(action: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     params = params or {}
     if action == "transfer_liquid":
+        balanced = _balance_transfer_params(params)
+        if balanced == {}:
+            label = "重量相同，不移液"
+            return [PauseStepV04(
+                display_name=label,
+                pause_enum="Timing",
+                time="1",
+                remarks=label,
+                comment=label,
+            ).to_rpc_dict()]
+        if balanced is not None:
+            params = balanced
         return _pipette_liquid_steps(params)
     if action in ("create_protocol", "auto-create_protocol"):
         # 协议创建：本轮只装方案不跑 —— 步骤体由 transfer_liquid 风格参数给出时
