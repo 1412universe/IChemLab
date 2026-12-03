@@ -1,11 +1,11 @@
-"""艾利特 CS 控制器 30001 端口的只读六轴角。
+"""艾利特 CS 控制器 30004 端口的只读六轴角。
 
-连上控制器 FB1 的 ``IP:30001`` 后，控制器每 100 ms 推一帧状态。
-关节子报文长度 347、类型 1，六个实际关节角是每段 57 字节里的前 8 字节，
-大端双精度，单位弧度。
+30004 是 RTSI，不是把 30001 的端口号改掉。连上之后要先核对协议版本，
+再只订阅输出项 ``actual_joint_positions``，然后发开始。控制器按约定频率
+回数据包，类型 85，后面 6 个大端双精度，单位弧度。
 
-本模块只接收，不向 30001 发送任何字节。发送脚本会让真机运动。
-``192.168.6.6`` 和 ``192.168.6.7`` 是工站 PLC，这里直接拒绝。
+只订输出，不订输入。输入订阅会往控制器写寄存器。
+``192.168.6.6`` 是工站 PLC，这里拒绝。``192.168.6.7`` 是这台控制器的 FB1。
 """
 
 from __future__ import annotations
@@ -14,21 +14,17 @@ import argparse
 import socket
 import struct
 
-PORT = 30001
-PLC_HOSTS = {"192.168.6.6", "192.168.6.7"}
-JOINT_MARK = bytes.fromhex("0000015b01")
-JOINT_PACKET_LEN = 347
-JOINT_STRIDE = 57
+PORT = 30004
+PLC_HOSTS = {"192.168.6.6"}
+RECIPE = "actual_joint_positions"
+FREQUENCY_HZ = 10.0
 
-# 艾利特文档里的一帧关节角，用来在没有控制器时核对解析。
-_SAMPLE_JOINTS = (
-    bytes.fromhex("bfb791b4460838a1"),
-    bytes.fromhex("bff921fb54524550"),
-    bytes.fromhex("bff90e7907cc0457"),
-    bytes.fromhex("bff921fb54524550"),
-    bytes.fromhex("3ff921fb54524550"),
-    bytes.fromhex("0000000000000000"),
-)
+RTSI_PROTOCOL = 86
+RTSI_SETUP_OUTPUTS = 79
+RTSI_START = 83
+RTSI_PAUSE = 80
+RTSI_DATA = 85
+
 _SAMPLE_RAD = (
     -0.0920670195557,
     -1.570796327,
@@ -39,10 +35,25 @@ _SAMPLE_RAD = (
 )
 
 
-class EliteJointReader:
-    """保持一条到控制器 30001 的只读连接，逐帧读出六个关节角。"""
+def _packet(command: int, payload: bytes = b"") -> bytes:
+    body = bytes([command]) + payload
+    return struct.pack(">H", 2 + len(body)) + body
 
-    def __init__(self, host: str, port: int = PORT, timeout: float = 2.0):
+
+def parse_joint_positions(data: bytes) -> list[float] | None:
+    """解析一包已经收齐的 RTSI 数据。不是关节包时返回 None。"""
+    if len(data) < 2:
+        return None
+    size = struct.unpack_from(">H", data)[0]
+    if size < 4 + 48 or size > len(data) or data[2] != RTSI_DATA:
+        return None
+    return list(struct.unpack_from(">6d", data, 4))
+
+
+class EliteJointReader:
+    """保持一条到控制器 30004 的只读订阅，逐帧读出六个关节角。"""
+
+    def __init__(self, host: str, port: int = PORT, timeout: float = 2.0, frequency_hz: float = FREQUENCY_HZ):
         host = (host or "").strip()
         if not host:
             raise ValueError("需要控制器 FB1 的 IP")
@@ -51,6 +62,7 @@ class EliteJointReader:
         self.host = host
         self.port = port
         self.timeout = timeout
+        self.frequency_hz = frequency_hz
         self._sock: socket.socket | None = None
         self._buf = bytearray()
 
@@ -60,13 +72,27 @@ class EliteJointReader:
         sock.connect((self.host, self.port))
         self._sock = sock
         self._buf.clear()
+        self._expect(RTSI_PROTOCOL, _packet(RTSI_PROTOCOL, struct.pack(">H", 1)), "协议版本")
+        setup = self._expect(
+            RTSI_SETUP_OUTPUTS,
+            _packet(RTSI_SETUP_OUTPUTS, struct.pack(">d", self.frequency_hz) + RECIPE.encode()),
+            "订阅关节角",
+        )
+        if setup[4:] != b"VECTOR6D":
+            raise RuntimeError(f"控制器不接受 {RECIPE}：{setup[4:].decode('latin1', errors='replace')}")
+        self._expect(RTSI_START, _packet(RTSI_START), "开始订阅")
         return self
 
     def close(self) -> None:
         sock = self._sock
         self._sock = None
-        if sock is not None:
-            sock.close()
+        if sock is None:
+            return
+        try:
+            sock.sendall(_packet(RTSI_PAUSE))
+        except OSError:
+            pass
+        sock.close()
 
     def __enter__(self) -> "EliteJointReader":
         return self.connect()
@@ -80,55 +106,65 @@ class EliteJointReader:
             self.connect()
         assert self._sock is not None
         while True:
-            joints = take_joints(self._buf)
+            joints = self._take_joints()
             if joints is not None:
                 return joints
             chunk = self._sock.recv(4096)
             if not chunk:
-                raise ConnectionError("控制器关闭了 30001 连接")
+                raise ConnectionError("控制器关闭了 30004 连接")
             self._buf.extend(chunk)
-            if len(self._buf) > 200_000:
-                del self._buf[:-4096]
 
+    def _expect(self, command: int, request: bytes, step: str) -> bytes:
+        assert self._sock is not None
+        self._sock.sendall(request)
+        while True:
+            packet = self._next_packet()
+            if packet[2] == command:
+                if len(packet) < 4 or packet[3] == 0:
+                    raise RuntimeError(f"RTSI {step} 被控制器拒绝")
+                return packet
 
-def take_joints(buf: bytearray) -> list[float] | None:
-    """从缓冲区取出一帧六个关节角。数据不够时返回 None，并留下未解析的尾巴。"""
-    start = buf.find(JOINT_MARK)
-    if start < 0:
-        if len(buf) > len(JOINT_MARK):
-            del buf[: len(buf) - (len(JOINT_MARK) - 1)]
+    def _next_packet(self) -> bytes:
+        assert self._sock is not None
+        while True:
+            if len(self._buf) >= 2:
+                size = struct.unpack_from(">H", self._buf)[0]
+                if 3 <= size <= 65535 and len(self._buf) >= size:
+                    packet = bytes(self._buf[:size])
+                    del self._buf[:size]
+                    return packet
+                if size < 3 or size > 65535:
+                    del self._buf[0]
+                    continue
+            chunk = self._sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("控制器关闭了 30004 连接")
+            self._buf.extend(chunk)
+
+    def _take_joints(self) -> list[float] | None:
+        while len(self._buf) >= 2:
+            size = struct.unpack_from(">H", self._buf)[0]
+            if size < 3 or size > 65535:
+                del self._buf[0]
+                continue
+            if len(self._buf) < size:
+                return None
+            packet = bytes(self._buf[:size])
+            del self._buf[:size]
+            joints = parse_joint_positions(packet)
+            if joints is not None:
+                return joints
         return None
-    end = start + JOINT_PACKET_LEN
-    if end > len(buf):
-        if start:
-            del buf[:start]
-        return None
-    base = start + len(JOINT_MARK)
-    joints = [struct.unpack_from(">d", buf, base + index * JOINT_STRIDE)[0] for index in range(6)]
-    del buf[:end]
-    return joints
-
-
-def parse_joint_positions(data: bytes) -> list[float] | None:
-    """解析一段已经收齐的状态数据。没有完整关节子报文时返回 None。"""
-    return take_joints(bytearray(data))
 
 
 def sample_packet() -> bytes:
-    """拼出文档中的关节子报文，供离线核对。"""
-    body = bytearray()
-    for angle in _SAMPLE_JOINTS:
-        body.extend(angle)
-        body.extend(b"\x00" * (JOINT_STRIDE - len(angle)))
-    packet = JOINT_MARK + body
-    if len(packet) != JOINT_PACKET_LEN:
-        raise RuntimeError(f"样例报文长度是 {len(packet)}，应为 {JOINT_PACKET_LEN}")
-    return bytes(packet)
+    """拼出一包 RTSI 关节数据，供离线核对。"""
+    payload = bytes([1]) + struct.pack(">6d", *_SAMPLE_RAD)
+    return _packet(RTSI_DATA, payload)
 
 
 def self_test() -> None:
-    packet = b"\x00\x11" + sample_packet() + b"\xff"
-    joints = parse_joint_positions(packet)
+    joints = parse_joint_positions(sample_packet())
     if joints is None:
         raise AssertionError("样例报文没有解析出关节角")
     for got, expected in zip(joints, _SAMPLE_RAD):
@@ -140,22 +176,22 @@ def self_test() -> None:
         pass
     else:
         raise AssertionError("PLC 地址应被拒绝")
+    EliteJointReader("192.168.6.7")
     print("elite_cs_state self-test ok")
     print("joints_rad", [round(value, 6) for value in joints])
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="只读读取艾利特控制器六个关节角")
-    parser.add_argument("--host", default="", help="控制器 FB1 的 IP")
+    parser.add_argument("--host", default="", help="控制器 FB1 的 IP，这台是 192.168.6.7")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--once", action="store_true", help="只打印一帧")
-    parser.add_argument("--self-test", action="store_true", help="用文档样例核对解析，不连控制器")
+    parser.add_argument("--self-test", action="store_true", help="用样例核对解析，不连控制器")
     args = parser.parse_args()
     if args.self_test:
         self_test()
         return
-    reader = EliteJointReader(args.host, args.port)
-    with reader:
+    with EliteJointReader(args.host, args.port) as reader:
         while True:
             joints = reader.read_joints()
             print(" ".join(f"{value:.6f}" for value in joints))

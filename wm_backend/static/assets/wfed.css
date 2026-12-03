@@ -1384,9 +1384,9 @@ body.page-wfed .scrollbar::-webkit-scrollbar-thumb:hover{ background:#c1cad8; }
   border-radius:16px; z-index:420;
   box-shadow:0 28px 80px rgba(15,23,42,.45), 0 0 0 1px rgba(37,99,235,.18);
 }
-/* 展开态被拖动后：解除居中，位置交给 inline 的 left/top */
+/* 展开态被拖动后：去掉居中平移，位置交给 inline 的 left/top */
 .wf-twin.expanded.moved{
-  left:auto; top:auto; transform:none;
+  right:auto; bottom:auto; transform:none;
 }
 .wft-head{
   display:flex; align-items:center; gap:8px;
@@ -1395,7 +1395,7 @@ body.page-wfed .scrollbar::-webkit-scrollbar-thumb:hover{ background:#c1cad8; }
   border-bottom:1px solid rgba(148,163,184,.18);
   cursor:grab; z-index:6; color:#e2e8f0;
 }
-.wf-twin.expanded .wft-head{ cursor:default; }
+.wf-twin.expanded .wft-head{ cursor:grab; }
 .wf-twin.dragging .wft-head{ cursor:grabbing; }
 .wft-title{ font-size:12px; font-weight:700; letter-spacing:.02em; color:#f8fafc; flex:1; }
 .wft-status{
@@ -1447,26 +1447,19 @@ body.page-wfed .scrollbar::-webkit-scrollbar-thumb:hover{ background:#c1cad8; }
 .wf-twin .ldot3d.fail{ background:#fecaca; animation:blink3d .7s infinite; }
 .wf-twin .ldot3d.ok{ background:#86efac; }
 
-.wft-enlarge{
-  position:absolute; left:50%; top:52%; transform:translate(-50%,-50%) scale(.92);
-  opacity:0; pointer-events:none;
-  display:inline-flex; align-items:center; gap:6px;
-  padding:8px 12px; border-radius:999px; border:0; cursor:pointer;
-  background:rgba(37,99,235,.95); color:#fff; font-size:11.5px; font-weight:700;
-  box-shadow:0 10px 28px rgba(37,99,235,.45);
-  transition:opacity .18s ease, transform .18s ease;
-  z-index:8; white-space:nowrap;
+.wft-sizebtn{
+  display:inline-flex; align-items:center; justify-content:center; padding:0;
 }
-.wft-enlarge-ico{ font-size:13px; }
-.wf-twin:not(.expanded):hover .wft-enlarge,
-.wf-twin:not(.expanded):focus-within .wft-enlarge{
-  opacity:1; pointer-events:auto; transform:translate(-50%,-50%) scale(1);
-}
+.wft-sizebtn svg{ display:block; }
+.wft-sizebtn:disabled{ opacity:.35; cursor:default; }
+.wft-sizebtn:disabled:hover{ background:transparent; color:#94a3b8; }
 .wft-tip{
   flex:0 0 auto; padding:5px 12px 7px; font-size:9.5px; color:#64748b;
   border-top:1px solid rgba(148,163,184,.25); text-align:center;
   background:rgba(255,255,255,.72); z-index:6;
+  cursor:grab; touch-action:none;
 }
+.wf-twin.dragging .wft-tip{ cursor:grabbing; }
 
 /* ========== 世界模型预演面板 ========== */
 button.wm-toolbar{

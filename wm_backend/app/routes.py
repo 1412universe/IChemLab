@@ -49,6 +49,13 @@ def health():
     return {"ok": True, "app": "IChemLab", "name": "智能化化学实验室"}
 
 
+@router.get("/api/robot/state")
+def robot_state():
+    """控制器六个关节角（弧度）和地轨 Robot_XPosFB。只读。"""
+    from . import robot_state as feed
+    return feed.snapshot()
+
+
 @router.get("/")
 def root_page():
     return FileResponse(os.path.join(STATIC_DIR, "workflow_editor.html"))

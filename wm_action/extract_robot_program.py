@@ -181,7 +181,7 @@ def extract(task_path: Path, config_path: Path) -> dict:
             "flange_pose_xyz": "mm",
             "flange_pose_rpy": "rad",
         },
-        "note": "示教路点。实时六轴角要连控制器 FB1 的 30001，不在 PLC（192.168.6.6）上。",
+        "note": "示教路点。实时六轴角走控制器 FB1 的 30004，订阅 actual_joint_positions。192.168.6.6 是 PLC。",
         "home": home,
         "skipped_untaught": skipped,
         "programs": programs,

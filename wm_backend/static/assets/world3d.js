@@ -473,10 +473,10 @@ const MODEL_FILES={
   // 页面从网站根路径打开，相对 models/ 会请求到 /models/ 并 404。文件在 /static/models/。
   oven:'/static/models/oven.glb',
   lock:'/static/models/lock.glb?v=20261201a',
-  quick:'/static/models/quick.glb',
+  quick:'/static/models/quick.glb?v=20261203b',
   // 离心机模型暂缺，继续用程序化几何体
   vacuum:'/static/models/vacuum.glb',
-  liquid:'/static/models/liquid.glb',
+  liquid:'/static/models/liquid.glb?v=20261203b',
   tube:'/static/models/tube.glb',
   stack:'/static/models/stack.glb',
   solid:'/static/models/solid.glb',
@@ -498,15 +498,15 @@ function modelFileFor(key, type){
 }
 // 在统一的「源 Z 为高度」之上，个别设备的门/底面/正背面还偏着。
 // 烘箱、真空烘箱：门在顶上 → 绕 X 转 90°，门朝 +Z。
-// 快换：底面在左侧 → 绕 Z 转 90°，底面落地。
 // 离心管液体处理、机械臂：底面朝前 → 绕 X 转 90°，底面落地。
-// 9320：正面和背面反了 → 绕 Y 转 180°。
+// 换载具：底面在左侧 → 绕 Z 转 90°，底面落地。
+// 9320：背面朝前 → 绕 Y 转 180°。
 const MODEL_POSE={
   oven:[Math.PI/2,0,0],
   vacuum:[Math.PI/2,0,0],
-  quick:[0,0,Math.PI/2],
   tube:[Math.PI/2,0,0],
   robot:[Math.PI/2,0,0],
+  quick:[0,0,Math.PI/2],
   liquid:[0,Math.PI,0],
 };
 
@@ -753,7 +753,7 @@ class World3D {
         const poseName=(url.split('/').pop()||'').split('?')[0].replace(/\.glb$/,'');
         const pose=MODEL_POSE[key] || MODEL_POSE[poseName];
         if(pose) root.rotation.set(pose[0], pose[1], pose[2]);
-        // 锁紧这份是米制装配。其他工站的模型已经按约 69 单位/米导出。
+        // 锁紧这份是米制装配。地轨模型自己带 69 倍缩放。其他工站已经按约 69 单位/米导出。
         if(key==='lock' || key==='gn_lock') root.scale.setScalar(68.97);
         root.updateMatrixWorld(true);
         let bb=new T.Box3().setFromObject(root);
@@ -817,10 +817,11 @@ class World3D {
     const base=g.userData.modelSize0;
     const off=g.userData.modelOffset;
     if(!root || !base || !base.x || !off) return;
-    const sx=targetLen/base.x;
-    root.scale.set(sx,1,1);
-    // 缩放绕模型自身原点，居中偏移要跟着长边一起放大，底面才仍然落在中心
-    root.position.set(off.x*sx, off.y, off.z);
+    const sy=g.userData.modelScale||1;
+    const sx=targetLen/base.x*sy;
+    root.scale.set(sx, sy, sy);
+    // 只拉长边。高度和深度留在原来的比例上，居中偏移跟着长边放大。
+    root.position.set(off.x*(sx/sy), off.y, off.z);
     root.updateMatrixWorld(true);
     g.userData.modelSize={x:targetLen, y:base.y, z:base.z};
     g.children.forEach(function(c){
@@ -832,6 +833,341 @@ class World3D {
   }
 
   /** 地轨和臂身焊在同一批网格里。立柱，以及跟立柱连成一块的盖板和底座，切出来平移。沿轨道另成一块的盖板留在轨道上。 */
+  /** 官方 CS616 连杆。关节原点来自 Elite 描述包 default_kinematics，轴都是各自的 Z。 */
+  _cs616Chain(){
+    return [
+      {mesh:'shoulder', xyz:[0,0,0.1930], rpy:[0,0,0]},
+      {mesh:'upperarm', xyz:[0,0,0], rpy:[Math.PI/2,0,0]},
+      {mesh:'forearm', xyz:[-0.5520,0,0], rpy:[0,0,0]},
+      {mesh:'wrist1', xyz:[-0.4300,0,0.1775], rpy:[0,0,0]},
+      {mesh:'wrist2', xyz:[0,-0.1180,0], rpy:[Math.PI/2,0,0]},
+      {mesh:'wrist3', xyz:[0,0.1103,0], rpy:[-Math.PI/2,0,0]}
+    ];
+  }
+
+  /** 法兰朝外是腕部的 +Z。慧灵电爪装在这面上，两根长指左右张开。 */
+  _addHitbotGripper(wrist){
+    const g=new T.Group();
+    g.name='hitbot';
+    const bodyMat=mat(0xb9c2ca,.5,.45);
+    const fingerMat=mat(0x1a1a1a,.35,.6);
+    const plateMat=mat(0xc5ccd4,.72,.32);
+    function put(mesh){
+      mesh.castShadow=true;
+      mesh.receiveShadow=true;
+      g.add(mesh);
+      return mesh;
+    }
+    const plate=put(new T.Mesh(new T.BoxGeometry(0.07,0.07,0.008), plateMat));
+    plate.position.z=0.004;
+    const band=put(new T.Mesh(new T.CylinderGeometry(0.036,0.036,0.012,28), M.orange));
+    band.rotation.x=Math.PI/2;
+    band.position.z=0.018;
+    const body=put(new T.Mesh(new T.CylinderGeometry(0.032,0.028,0.11,28), bodyMat));
+    body.rotation.x=Math.PI/2;
+    body.position.z=0.078;
+    const nose=put(new T.Mesh(new T.CylinderGeometry(0.022,0.024,0.02,20), M.metal));
+    nose.rotation.x=Math.PI/2;
+    nose.position.z=0.142;
+    // 短的是夹爪，朝前。长的是后面的尾翼。两根平行，都在同一侧。
+    // side 是左右。开合量到了之后改这两根的间距。
+    function finger(side){
+      const jaw=put(new T.Mesh(new T.BoxGeometry(0.09,0.016,0.012), fingerMat));
+      jaw.name='hitbot-finger';
+      jaw.userData.side=side;
+      jaw.position.set(0.055,side*0.018,0.158);
+      const tail=put(new T.Mesh(new T.BoxGeometry(0.20,0.014,0.01), fingerMat));
+      tail.name='hitbot-finger';
+      tail.userData.side=side;
+      tail.position.set(-0.07,side*0.018,0.176);
+    }
+    finger(1);
+    finger(-1);
+    const cable=put(new T.Mesh(new T.CylinderGeometry(0.006,0.006,0.018,10), M.darkMetal));
+    cable.rotation.z=Math.PI/2;
+    cable.position.set(0.04,0,0.05);
+    wrist.add(g);
+  }
+
+  /** 地轨上的假立柱藏掉，换成能按六个关节角转的 CS616。 */
+  _bindRobotArm(){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    if(!g || !g.userData._carriage || g.userData._armRig || g.userData._armLoading || !this._gltfLoader) return;
+    g.userData._armLoading=true;
+    const self=this;
+    this._gltfLoader.load('/static/models/cs616.glb?v=20261203f', function(gltf){
+      try{
+        const found={};
+        gltf.scene.traverse(function(o){ if(o.name && !found[o.name]) found[o.name]=o; });
+        const rig=new T.Group();
+        rig.name='cs616';
+        // ROS 的 Z 朝上。大臂几乎沿底座 +Y，转 90° 后顺着堆栈。
+        // 工具 X 167 mm 偏向盒子，Y 225 mm 顺着堆栈，爪子水平斜着。
+        rig.rotation.order='XYZ';
+        rig.rotation.set(-Math.PI/2, 0, Math.PI/2);
+        rig.scale.setScalar(68.97);
+        const metal=M.metal.clone();
+        function claim(node){
+          if(!node) return null;
+          node.traverse(function(o){
+            if(o.isMesh){
+              o.material=metal;
+              o.castShadow=true;
+              o.receiveShadow=true;
+            }
+          });
+          return node;
+        }
+        const base=claim(found.base);
+        if(base) rig.add(base);
+        let parent=rig;
+        const pivots=[];
+        self._cs616Chain().forEach(function(spec){
+          const pivot=new T.Group();
+          pivot.position.set(spec.xyz[0], spec.xyz[1], spec.xyz[2]);
+          pivot.userData.rpy=spec.rpy;
+          parent.add(pivot);
+          const mesh=claim(found[spec.mesh]);
+          if(mesh) pivot.add(mesh);
+          pivots.push(pivot);
+          parent=pivot;
+        });
+        self._addHitbotGripper(pivots[pivots.length-1]);
+        g.add(rig);
+        g.userData._armRig=rig;
+        g.userData._armPivots=pivots;
+        const carriage=g.userData._carriage.group;
+        const box=new T.Box3().setFromObject(carriage);
+        const baseWorld=box.getCenter(new T.Vector3());
+        baseWorld.y=box.min.y;
+        const origin=new T.Vector3();
+        carriage.getWorldPosition(origin);
+        g.userData._armDelta=baseWorld.sub(origin);
+        if(carriage) carriage.visible=false;
+        // 示教原点：肘部抬起，小臂斜向工站，腕部朝下。真机数据来了再覆盖。
+        const pending=g.userData._armJoints || [
+          1.3859906604660857,-2.07062671120944,2.2348282967265716,
+          -1.6418623324339277,-1.6046498819139035,2.887758490563823
+        ];
+        self.setRobotJoints(pending);
+        self._placeArmRig();
+      }catch(e){ console.error('[world3d] cs616', e); }
+    }, undefined, function(err){
+      g.userData._armLoading=false;
+      console.warn('[world3d] cs616 load failed', err);
+    });
+  }
+
+  _placeArmRig(){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    const rig=g && g.userData._armRig;
+    const carriage=g && g.userData._carriage && g.userData._carriage.group;
+    const delta=g && g.userData._armDelta;
+    if(!rig || !carriage || !delta) return;
+    const p=new T.Vector3();
+    carriage.getWorldPosition(p);
+    p.add(delta);
+    g.worldToLocal(p);
+    rig.position.copy(p);
+    this._liftRailBase();
+    this._syncRailBase();
+    this._syncArmLabel();
+  }
+
+  /** 地轨上没被滑座带走的底座，从轨道网格里拆出来，接到机械臂上。 */
+  _liftRailBase(){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    const root=g && g.userData.modelRoot;
+    if(!g || !g.userData._armRig || !root || g.userData._railBase) return;
+    let mesh=null;
+    root.traverse(function(o){
+      if(mesh || !o.isMesh || o.name!=='color') return;
+      if(o.parent && o.parent.name==='robot-carriage') return;
+      mesh=o;
+    });
+    const geo=mesh && mesh.geometry;
+    const pos=geo && geo.attributes && geo.attributes.position;
+    if(!pos) return;
+    const index=geo.index ? geo.index.array : null;
+    const count=index ? index.length : pos.count;
+    const keep=[], lift=[];
+    for(let t=0;t+2<count;t+=3){
+      let hi=false;
+      const tri=[0,0,0];
+      for(let k=0;k<3;k++){
+        const vi=index ? index[t+k] : (t+k);
+        tri[k]=vi;
+        if(pos.getY(vi)>0.10) hi=true;
+      }
+      (hi?lift:keep).push(tri[0], tri[1], tri[2]);
+    }
+    if(lift.length<9) return;
+    const pack=function(indices){
+      const map={};
+      const order=[];
+      const out=[];
+      for(let i=0;i<indices.length;i++){
+        const vi=indices[i];
+        let ni=map[vi];
+        if(ni===undefined){ ni=order.length; map[vi]=ni; order.push(vi); }
+        out.push(ni);
+      }
+      const ng=new T.BufferGeometry();
+      Object.keys(geo.attributes).forEach(function(name){
+        const attr=geo.attributes[name];
+        const item=attr.itemSize;
+        const src=attr.array;
+        const arr=new Float32Array(order.length*item);
+        for(let i=0;i<order.length;i++){
+          const b=order[i]*item;
+          const d=i*item;
+          for(let k=0;k<item;k++) arr[d+k]=src[b+k];
+        }
+        ng.setAttribute(name, new T.BufferAttribute(arr, item, attr.normalized));
+      });
+      ng.setIndex(out);
+      ng.computeBoundingBox();
+      ng.computeBoundingSphere();
+      return ng;
+    };
+    const railGeo=pack(keep);
+    const baseGeo=pack(lift);
+    mesh.geometry=railGeo;
+    geo.dispose();
+    const base=new T.Mesh(baseGeo, mesh.material);
+    base.name='rail-base';
+    base.castShadow=!!mesh.castShadow;
+    base.receiveShadow=!!mesh.receiveShadow;
+    mesh.parent.add(base);
+    g.attach(base);
+    g.userData._railBase=base;
+  }
+
+  /** 底座的中心和臂的底座对齐，之后滑座走到哪，底座跟到哪。 */
+  _syncRailBase(){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    const rig=g && g.userData._armRig;
+    const base=g && g.userData._railBase;
+    if(!g || !rig || !base) return;
+    const box=new T.Box3().setFromObject(base);
+    if(box.isEmpty()) return;
+    const rigP=new T.Vector3();
+    rig.getWorldPosition(rigP);
+    const sx=new T.Vector3();
+    g.getWorldScale(sx);
+    base.position.x+=(rigP.x-(box.min.x+box.max.x)/2)/(sx.x||1);
+  }
+
+  /** 头顶的名字跟着臂走，落在当前姿态的最高点上方。 */
+  _syncArmLabel(){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    const rig=g && g.userData._armRig;
+    const key=g && g.userData.key;
+    const label=this.deviceLabels && (this.deviceLabels[key] || this.deviceLabels.robot || this.deviceLabels.gn_robot);
+    if(!g || !rig || !label) return;
+    const box=new T.Box3().setFromObject(rig);
+    if(box.isEmpty()) return;
+    const p=new T.Vector3((box.min.x+box.max.x)/2, box.max.y+16, (box.min.z+box.max.z)/2);
+    if(label.parent!==g) g.attach(label);
+    g.worldToLocal(p);
+    label.position.copy(p);
+  }
+
+  setRobotJoints(joints){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    if(!g || !joints || joints.length<6) return;
+    g.userData._armJoints=joints;
+    const pivots=g.userData._armPivots;
+    if(!pivots) return;
+    if(!this._armQuat){
+      this._armQuat={e:new T.Euler(0,0,0,'ZYX'), q0:new T.Quaternion(), qj:new T.Quaternion(), z:new T.Vector3(0,0,1)};
+    }
+    const q=this._armQuat;
+    for(let i=0;i<6;i++){
+      const rpy=pivots[i].userData.rpy;
+      q.e.set(rpy[0], rpy[1], rpy[2], 'ZYX');
+      q.q0.setFromEuler(q.e);
+      q.qj.setFromAxisAngle(q.z, joints[i]);
+      pivots[i].quaternion.copy(q.q0).multiply(q.qj);
+    }
+    this._placeArmRig();
+  }
+
+  /** 电爪开合，单位毫米。0 是合拢，数值越大两指越开。 */
+  setGripperOpening(mm){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    const rig=g && g.userData._armRig;
+    const hit=rig && rig.getObjectByName('hitbot');
+    if(!hit || typeof mm!=='number' || !isFinite(mm)) return;
+    const gap=Math.max(0, Math.min(65, mm))/1000;
+    const half=gap/2+0.008;
+    hit.traverse(function(o){
+      if(o.userData && o.userData.side) o.position.y=o.userData.side*half;
+    });
+  }
+
+  /** PLC 的地轨毫米坐标，按工站锚点插值到场景里的 X。 */
+  setRobotRailPlc(plcX){
+    const worldX=this._plcToWorldX(plcX);
+    if(worldX==null) return;
+    this._robotLive=true;
+    this._placeCarriage(worldX);
+    this._placeArmRig();
+  }
+
+  _plcToWorldX(plcX){
+    if(plcX==null || !this.deviceGroups) return null;
+    const table=[
+      ['oven',-13278],['lock',-13278],['quick',-10478],['centrifuge',-8582],
+      ['vacuum',-6726],['liquid',-3926],['tube',-1326],['stack',3270],
+      ['system',5318],['solid',6318]
+    ];
+    const bins=[];
+    table.forEach(function(row){
+      const keys=[row[0],'gn_'+row[0]];
+      const xs=[];
+      keys.forEach(function(k){
+        const g=this.deviceGroups[k];
+        if(g) xs.push(g.position.x);
+      }, this);
+      if(!xs.length) return;
+      const x=xs.reduce(function(a,b){ return a+b; },0)/xs.length;
+      let bin=null;
+      for(let i=0;i<bins.length;i++) if(bins[i].plc===row[1]) bin=bins[i];
+      if(!bin){ bin={plc:row[1], xs:[]}; bins.push(bin); }
+      bin.xs.push(x);
+    }, this);
+    const anchors=bins.map(function(b){
+      return {plc:b.plc, x:b.xs.reduce(function(a,c){ return a+c; },0)/b.xs.length};
+    }).sort(function(a,b){ return a.plc-b.plc; });
+    if(anchors.length<2) return anchors.length?anchors[0].x:null;
+    if(plcX<=anchors[0].plc) return anchors[0].x;
+    const last=anchors[anchors.length-1];
+    if(plcX>=last.plc) return last.x;
+    for(let i=1;i<anchors.length;i++){
+      const b=anchors[i], a=anchors[i-1];
+      if(plcX<=b.plc){
+        const t=(plcX-a.plc)/(b.plc-a.plc||1);
+        return a.x+(b.x-a.x)*t;
+      }
+    }
+    return last.x;
+  }
+
+  _pollRobotState(){
+    const now=performance.now();
+    if(now-(this._robotPollAt||0)<100) return;
+    this._robotPollAt=now;
+    if(this._robotPolling) return;
+    this._robotPolling=true;
+    const self=this;
+    fetch('/api/robot/state').then(function(r){ return r.json(); }).then(function(data){
+      if(data && data.joints) self.setRobotJoints(data.joints);
+      if(data && data.rail_x!=null) self.setRobotRailPlc(data.rail_x);
+      if(data && typeof data.gripper_mm==='number') self.setGripperOpening(data.gripper_mm);
+    }).catch(function(){}).finally(function(){ self._robotPolling=false; });
+  }
+
   _bindRobotCarriage(){
     const g=this.deviceGroups.robot || this.deviceGroups.gn_robot;
     if(!g || !g.userData.modelRoot || g.userData._carriage) return;
@@ -1051,6 +1387,10 @@ class World3D {
     const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
     const c=g && g.userData._carriage;
     if(!c || !c.parts.length) return;
+    if(this._robotLive){
+      this._placeArmRig();
+      return;
+    }
     const now=this.clock.getElapsedTime();
     const dt=Math.min(0.05, Math.max(0, now-(this._robotT==null?now:this._robotT)));
     this._robotT=now;
@@ -1605,6 +1945,7 @@ class World3D {
         const l=this.deviceLabels[k];
         const g=this.deviceGroups[k];
         if(!l||!g) return;
+        if(k==='robot' || k==='gn_robot') return;
         const ms=g.userData.modelSize;
         const hgt=ms?ms.y+16:getLabelHeight((g.userData.device||{}).type);
         l.position.set(0,hgt,0);
@@ -1622,6 +1963,8 @@ class World3D {
       this._avatarPlaced=true;
     }
     this._bindRobotCarriage();
+    this._bindRobotArm();
+    this._syncArmLabel();
     this._bindStationMotions();
     const arm=this.deviceGroups.robot || this.deviceGroups.gn_robot;
     if(arm && arm.userData._carriage){
@@ -2194,6 +2537,7 @@ class World3D {
     if(this._selfAnimate){
       const t=this.clock.getElapsedTime();
       this._tickRobotSlide();
+      this._pollRobotState();
       this._tickStationMotions();
       if(this.controls) this.controls.update();
       if(this.robotGroup){

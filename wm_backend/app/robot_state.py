@@ -1,0 +1,156 @@
+"""把控制器关节角、地轨位置和电爪开合交给仿真页面。
+
+关节走艾利特 FB1 ``192.168.6.7:30004`` 的只读订阅。
+地轨走 PLC ``192.168.6.6`` 的 ``Robot_XPosFB``，读不到就只同步关节。
+电爪开合走同一台控制器 29999 的全局变量「读取位置」，单位毫米。
+只发 ``variable -get``，不改这个变量，也不发开合指令。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+import os
+import socket
+import threading
+import time
+
+logger = logging.getLogger("ichem.lab")
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_ELITE_PATH = os.path.join(_ROOT, "wm_action", "elite_cs_state.py")
+_HOST = os.environ.get("ELITE_JOINT_HOST", "192.168.6.7")
+_OPC_URL = os.environ.get("GN_OPCUA_URL", "opc.tcp://192.168.6.6:4840")
+_RAIL_NODE = "ns=4;s=|var|Inovance-X86-Linux.Application.OPC_UA.Robot_XPosFB"
+_DASH_PORT = 29999
+_GRIP_VAR = "读取位置"
+
+_lock = threading.Lock()
+_state = {"joints": None, "rail_x": None, "gripper_mm": None, "error": "", "updated": 0.0}
+_started = False
+
+
+def _load_reader():
+    spec = importlib.util.spec_from_file_location("elite_cs_state", _ELITE_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("找不到 elite_cs_state.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.EliteJointReader
+
+
+def _read_rail(client):
+    node = client.get_node(_RAIL_NODE)
+    return int(node.get_value())
+
+
+def _dash_connect():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(1.0)
+    sock.connect((_HOST, _DASH_PORT))
+    sock.settimeout(0.3)
+    try:
+        while sock.recv(4096):
+            pass
+    except socket.timeout:
+        pass
+    sock.settimeout(1.0)
+    return sock
+
+
+def _read_gripper_mm(sock):
+    sock.sendall(f"variable -get {_GRIP_VAR}\n".encode())
+    buf = b""
+    while b"\n" not in buf:
+        chunk = sock.recv(256)
+        if not chunk:
+            raise ConnectionError("dashboard 断开")
+        buf += chunk
+    line = buf.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+    return float(line)
+
+
+def _loop():
+    reader_cls = _load_reader()
+    reader = None
+    opc = None
+    dash = None
+    next_opc = 0.0
+    next_grip = 0.0
+    while True:
+        try:
+            if reader is None:
+                reader = reader_cls(_HOST)
+                reader.connect()
+            joints = reader.read_joints()
+            with _lock:
+                _state["joints"] = [float(v) for v in joints]
+                _state["error"] = ""
+                _state["updated"] = time.time()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("关节订阅中断：%s", exc)
+            if reader is not None:
+                reader.close()
+            reader = None
+            with _lock:
+                _state["error"] = str(exc)
+            time.sleep(1.0)
+            continue
+        now = time.time()
+        if now < next_opc:
+            continue
+        try:
+            if opc is None:
+                from opcua import Client
+                opc = Client(_OPC_URL, timeout=2)
+                opc.connect()
+            rail = _read_rail(opc)
+            with _lock:
+                _state["rail_x"] = rail
+            next_opc = now + 0.2
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("地轨反馈读不到：%s", exc)
+            if opc is not None:
+                try:
+                    opc.disconnect()
+                except Exception:
+                    pass
+            opc = None
+            with _lock:
+                _state["rail_x"] = None
+            next_opc = now + 5.0
+        if now < next_grip:
+            continue
+        try:
+            if dash is None:
+                dash = _dash_connect()
+            opening = _read_gripper_mm(dash)
+            with _lock:
+                _state["gripper_mm"] = opening
+            next_grip = now + 0.3
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("电爪开合读不到：%s", exc)
+            if dash is not None:
+                try:
+                    dash.close()
+                except Exception:
+                    pass
+            dash = None
+            next_grip = now + 2.0
+
+
+def snapshot() -> dict:
+    global _started
+    with _lock:
+        if not _started:
+            threading.Thread(target=_loop, name="robot-state", daemon=True).start()
+            _started = True
+        joints = _state["joints"]
+        return {
+            "ok": joints is not None,
+            "joints": joints,
+            "rail_x": _state["rail_x"],
+            "gripper_mm": _state["gripper_mm"],
+            "error": _state["error"],
+            "age": (time.time() - _state["updated"]) if _state["updated"] else None,
+        }

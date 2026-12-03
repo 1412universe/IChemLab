@@ -14,8 +14,8 @@
         "pose": {
           "layout": "x-y",
           "position": {
-            "x": -30,
-            "y": 30,
+            "x": 48,
+            "y": 48,
             "z": 0
           },
           "position_3d": {
@@ -57,7 +57,8 @@
         "lab_node_type": "Device",
         "template_uuid": "",
         "template_name": "auto-create_protocol",
-        "resource_name": "PRCXI"
+        "resource_name": "PRCXI",
+        "_foldGroup": "fg1_30142c"
       },
       {
         "uuid": "9774a8a4-cdce-4df5-a3c6-12807b90588b",
@@ -68,8 +69,8 @@
         "pose": {
           "layout": "x-y",
           "position": {
-            "x": 80,
-            "y": 430,
+            "x": 1344,
+            "y": 48,
             "z": 0
           },
           "position_3d": {
@@ -116,8 +117,8 @@
         "pose": {
           "layout": "x-y",
           "position": {
-            "x": 1030,
-            "y": 260,
+            "x": 696,
+            "y": 48,
             "z": 0
           },
           "position_3d": {
@@ -199,8 +200,8 @@
         "pose": {
           "layout": "x-y",
           "position": {
-            "x": 260,
-            "y": 20,
+            "x": 372,
+            "y": 48,
             "z": 0
           },
           "position_3d": {
@@ -251,75 +252,8 @@
         "lab_node_type": "Device",
         "template_uuid": "",
         "template_name": "move_plate",
-        "resource_name": "PRCXI"
-      },
-      {
-        "uuid": "4026b175-818c-4fe0-9917-50d4b2c76fac",
-        "parent_uuid": "",
-        "name": "titration_liquid",
-        "type": "ILab",
-        "icon": "",
-        "pose": {
-          "layout": "x-y",
-          "position": {
-            "x": 860,
-            "y": 460,
-            "z": 0
-          },
-          "position_3d": {
-            "x": 0,
-            "y": 0,
-            "z": 0
-          },
-          "size": {
-            "width": 0,
-            "height": 0,
-            "depth": 0
-          },
-          "scale": {
-            "x": 1,
-            "y": 1,
-            "z": 1
-          },
-          "rotation": {
-            "x": 0,
-            "y": 0,
-            "z": 0
-          },
-          "extra": null,
-          "cross_section_type": "rectangle"
-        },
-        "param": {
-          "offsets": "[]",
-          "sources": "[]",
-          "targets": "[{\"id\": \"/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_96_DeepWell_shake\", \"name\": \"PRCXI_96_DeepWell_shake\", \"uuid\": \"a2e75ff7-6b1a-494a-8b18-0b6d93619a11\"}]",
-          "asp_vols": "[4.8]",
-          "dis_vols": "[4.8]",
-          "none_keys": "[]",
-          "tip_racks": "[{\"id\": \"/gn_workstation/PRCXI/PRCXI_Deck/PRCXI_1250uL_Tips2\", \"name\": \"PRCXI_1250uL_Tips2\", \"uuid\": \"695548f2-3e97-4913-a2c5-e19b3b07cac9\"}]",
-          "is_96_well": true,
-          "repeat_count": 3,
-          "use_channels": "[]",
-          "cycle_delay_s": 10,
-          "liquid_height": "[]",
-          "asp_flow_rates": "[20]",
-          "dis_flow_rates": "[20]",
-          "post_air_volume": "[]",
-          "dispensing_method": "[\"BottleNeck\"]",
-          "blow_out_air_volume": "[20]",
-          "hover_below_liquid_level": "[]",
-          "blow_out_air_volume_before": "[300]",
-          "z_start_point_offset_height": "[]",
-          "post_discharge_pause_time_ms": "[]"
-        },
-        "footer": "",
-        "device_name": "PRCXI",
-        "disabled": true,
-        "minimized": false,
-        "lab_node_type": "Device",
-        "template_uuid": "",
-        "template_name": "titration_liquid",
-        "resource_name": "PRCXI"
+        "resource_name": "PRCXI",
+        "_foldGroup": "fg1_30142c"
       },
       {
         "uuid": "4741c831-7d2d-4a8e-8749-05fe9316a2a2",
@@ -330,8 +264,8 @@
         "pose": {
           "layout": "x-y",
           "position": {
-            "x": 530,
-            "y": 100,
+            "x": 1020,
+            "y": 48,
             "z": 0
           },
           "position_3d": {

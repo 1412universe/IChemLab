@@ -111,7 +111,7 @@
         await loadScript('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/renderers/CSS2DRenderer.js');
       }
       if (!window.World3D) {
-        await loadScript('assets/world3d.js?v=20261201e');
+        await loadScript('assets/world3d.js?v=20261203v');
       }
       if (!THREE.GLTFLoader) {
         await loadScript('assets/vendor/GLTFLoader.js');
@@ -132,16 +132,18 @@
       '<div class="wft-head" data-drag="1">' +
       '  <span class="wft-title">510 仿真空间</span>' +
       '  <span class="wft-status" id="wft-status">待机</span>' +
-      '  <button type="button" class="wft-iconbtn" id="wft-shrink" title="缩小" hidden>↘</button>' +
+      '  <button type="button" class="wft-iconbtn wft-sizebtn" id="wft-enlarge" title="放大" aria-label="放大">' +
+      '    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+      '  </button>' +
+      '  <button type="button" class="wft-iconbtn wft-sizebtn" id="wft-shrink" title="缩小" aria-label="缩小" disabled>' +
+      '    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6 2v4H2M10 2v4h4M14 10h-4v4M2 10h4v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+      '  </button>' +
       '  <button type="button" class="wft-close" title="隐藏浮窗" aria-label="关闭">×</button>' +
       '</div>' +
       '<div class="wft-stage" id="wft-stage">' +
       '  <div class="wft-lab lab-3d-container" id="wft-lab"></div>' +
       '  <div class="wft-boot" id="wft-boot">正在加载 510 三维场景…</div>' +
       '</div>' +
-      '<button type="button" class="wft-enlarge" id="wft-enlarge" title="放大仿真空间">' +
-      '  <span class="wft-enlarge-ico">⛶</span><span>放大仿真空间</span>' +
-      '</button>' +
       '<div class="wft-tip" id="wft-tip">试运行时设备会绿/红闪动 · 同总览-510 模型</div>';
 
     document.body.appendChild(el);
@@ -162,39 +164,8 @@
       setExpanded(false);
     });
 
-    var head = el.querySelector('.wft-head');
-    head.addEventListener('pointerdown', function (ev) {
-      if (ev.button !== 0) return;
-      if (ev.target.closest('button')) return;
-      // 展开态也允许拖动（之前直接 return，导致展开后完全动不了）
-      dragging = true;
-      el.classList.add('dragging');
-      var r = el.getBoundingClientRect();
-      dragOff.x = ev.clientX - r.left;
-      dragOff.y = ev.clientY - r.top;
-      if (expanded) {
-        // 居中态用 transform 定位：先把当前位置写成 left/top，并解除居中
-        el.classList.add('moved');
-        el.style.left = r.left + 'px';
-        el.style.top = r.top + 'px';
-      }
-      try { head.setPointerCapture(ev.pointerId); } catch (e) { }
-      ev.preventDefault();
-    });
-    head.addEventListener('pointermove', function (ev) {
-      if (!dragging) return;
-      place(ev.clientX - dragOff.x, ev.clientY - dragOff.y);
-    });
-    head.addEventListener('pointerup', function () {
-      if (!dragging) return;
-      dragging = false;
-      el.classList.remove('dragging');
-      persistPos();
-    });
-    head.addEventListener('pointercancel', function () {
-      dragging = false;
-      el.classList.remove('dragging');
-    });
+    bindDrag(el.querySelector('.wft-head'));
+    bindDrag(tipEl);
 
     window.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape' && expanded) setExpanded(false);
@@ -204,13 +175,62 @@
     return el;
   }
 
+  function bindDrag(handle) {
+    if (!handle) return;
+    handle.addEventListener('pointerdown', function (ev) {
+      if (ev.button !== 0) return;
+      if (ev.target.closest('button')) return;
+      dragging = true;
+      el.classList.add('dragging');
+      var r = el.getBoundingClientRect();
+      dragOff.x = ev.clientX - r.left;
+      dragOff.y = ev.clientY - r.top;
+      if (expanded) {
+        // 居中用的是 left/top 50% 加平移。先改成当前像素位置，再跟着鼠标走。
+        el.classList.add('moved');
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        el.style.left = r.left + 'px';
+        el.style.top = r.top + 'px';
+      }
+      try { handle.setPointerCapture(ev.pointerId); } catch (e) { }
+      ev.preventDefault();
+    });
+    handle.addEventListener('pointermove', function (ev) {
+      if (!dragging) return;
+      place(ev.clientX - dragOff.x, ev.clientY - dragOff.y);
+    });
+    handle.addEventListener('pointerup', function () {
+      if (!dragging) return;
+      dragging = false;
+      el.classList.remove('dragging');
+      persistPos();
+    });
+    handle.addEventListener('pointercancel', function () {
+      dragging = false;
+      el.classList.remove('dragging');
+    });
+  }
+
   function place(left, top) {
     var w = el.offsetWidth || 360;
     var h = el.offsetHeight || 280;
-    var maxL = Math.max(8, window.innerWidth - w - 8);
-    var maxT = Math.max(8, window.innerHeight - h - 8);
-    left = Math.min(maxL, Math.max(8, left));
-    top = Math.min(maxT, Math.max(8, top));
+    var minL = 8;
+    var maxL = window.innerWidth - w - 8;
+    var minT = 8;
+    var maxT = window.innerHeight - h - 8;
+    // 放大后浮窗几乎铺满窗口，按整窗限制只剩几像素，拖起来像卡住。
+    // 标题栏留在屏幕内即可，其余可以拖出边缘。
+    if (expanded) {
+      var keepX = 120;
+      var keepY = 40;
+      minL = Math.min(minL, keepX - w);
+      maxL = Math.max(maxL, window.innerWidth - keepX);
+      minT = Math.min(minT, keepY - h);
+      maxT = Math.max(maxT, window.innerHeight - keepY);
+    }
+    left = Math.min(maxL, Math.max(minL, left));
+    top = Math.min(maxT, Math.max(minT, top));
     el.style.left = left + 'px';
     el.style.top = top + 'px';
     el.style.right = 'auto';
@@ -255,8 +275,8 @@
     }
     var shrink = el.querySelector('#wft-shrink');
     var enlarge = el.querySelector('#wft-enlarge');
-    if (shrink) shrink.hidden = !expanded;
-    if (enlarge) enlarge.style.display = expanded ? 'none' : '';
+    if (shrink) shrink.disabled = !expanded;
+    if (enlarge) enlarge.disabled = !!expanded;
     if (!expanded) restorePos();
     setTimeout(function () {
       if (world && world._onResize) world._onResize(el.querySelector('#wft-lab'));
