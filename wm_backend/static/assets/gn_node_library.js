@@ -38637,6 +38637,18 @@ window.GN_NODE_LIBRARY = {
        "unit": "µL",
        "desc": "排液后追加的空气柱体积（JSON 数组）"
       },
+      "reverse_imbibing": {
+       "type": "json",
+       "default": "[]",
+       "meta": {
+        "key": "reverse_imbibing",
+        "label": "前空吸",
+        "unit": "µL",
+        "desc": "吸液前空吸体积（AspirateStep_V04.ReverseImbibing，JSON 数组）"
+       },
+       "unit": "µL",
+       "desc": "吸液前空吸体积（AspirateStep_V04.ReverseImbibing，JSON 数组）"
+      },
       "blow_out_air_volume": {
        "type": "json",
        "default": "[]",
@@ -39379,6 +39391,18 @@ window.GN_NODE_LIBRARY = {
        },
        "unit": "µL",
        "desc": "排液后追加的空气柱体积（JSON 数组）"
+      },
+      "reverse_imbibing": {
+       "type": "json",
+       "default": "[]",
+       "meta": {
+        "key": "reverse_imbibing",
+        "label": "前空吸",
+        "unit": "µL",
+        "desc": "吸液前空吸体积（AspirateStep_V04.ReverseImbibing，JSON 数组）"
+       },
+       "unit": "µL",
+       "desc": "吸液前空吸体积（AspirateStep_V04.ReverseImbibing，JSON 数组）"
       },
       "dispensing_method": {
        "type": "json",

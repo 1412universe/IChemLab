@@ -283,8 +283,9 @@ def _pipette_liquid_steps(params: Dict[str, Any], *, repeat: int = 1,
                           dispense_label: str = "排出") -> List[Dict[str, Any]]:
     """用完整 V4.0 Aspirate/Dispense 模型组步骤，避免缺字段被真机当成 0。
 
-    空数组 []（air_suck_volume / blow_out_* 等）一律收成标量 0，
+    空数组 []（air_suck_volume / blow_out_* / reverse_imbibing 等）一律收成标量 0，
     绝不把 Python/JSON 的 [] 原样塞进 RPC（真机解析后体积会变 0）。
+    reverse_imbibing 写入 AspirateStep_V04.ReverseImbibing（前空吸，µL）。
     """
     sources = _parse_json_param(params.get("sources"), []) or []
     targets = _parse_json_param(params.get("targets"), []) or []
@@ -298,6 +299,7 @@ def _pipette_liquid_steps(params: Dict[str, Any], *, repeat: int = 1,
     post_air = _num_list(params.get("post_air_volume"), [0.0])
     blow = _num_list(params.get("blow_out_air_volume"), [0.0])
     air_suck = _num_list(params.get("air_suck_volume"), [0.0])
+    reverse = _num_list(params.get("reverse_imbibing"), [0.0])
 
     tip_slots = _slot_list(params.get("tip_rack_slots"))
     src_slots = _slot_list(params.get("source_slots"))
@@ -345,6 +347,7 @@ def _pipette_liquid_steps(params: Dict[str, Any], *, repeat: int = 1,
                 aspirate_volume=str(int(asp) if asp == int(asp) else asp),
                 suction_speed=asp_spd,
                 post_air_volume=float(_num_at(post_air, i, 0.0)),
+                reverse_imbibing=float(_num_at(reverse, i, 0.0)),
                 blowing_volume=float(_num_at(blow, i, 0.0)),
             ).to_rpc_dict())
             steps.append(DispenseStepV04(
