@@ -1431,7 +1431,7 @@ body.page-wfed .scrollbar::-webkit-scrollbar-thumb:hover{ background:#c1cad8; }
 }
 
 /* 浮窗内设备标签状态（复用总览 .dev-label-3d） */
-.wf-twin .dev-label-3d{ font-size:10px; padding:3px 8px; }
+.wf-twin .dev-label-3d{ font-size:10px; padding:3px 8px; transition:box-shadow .2s; }
 .wf-twin.expanded .dev-label-3d{ font-size:11px; padding:4px 10px; }
 .wf-twin .dev-label-3d.twin-run{
   background:rgba(16,185,129,.95);

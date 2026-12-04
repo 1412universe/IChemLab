@@ -111,7 +111,7 @@
         await loadScript('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/renderers/CSS2DRenderer.js');
       }
       if (!window.World3D) {
-        await loadScript('assets/world3d.js?v=20261203v');
+        await loadScript('assets/world3d.js?v=20261204d');
       }
       if (!THREE.GLTFLoader) {
         await loadScript('assets/vendor/GLTFLoader.js');
@@ -278,10 +278,14 @@
     if (shrink) shrink.disabled = !expanded;
     if (enlarge) enlarge.disabled = !!expanded;
     if (!expanded) restorePos();
-    setTimeout(function () {
-      if (world && world._onResize) world._onResize(el.querySelector('#wft-lab'));
-      if (world && world.lineTotal && world._frameLine) world._frameLine(world.lineTotal, world.lineDepth);
-    }, 240);
+    fitLab();
+  }
+
+  function fitLab() {
+    var lab = el && el.querySelector('#wft-lab');
+    if (!lab || !world || !world._onResize) return;
+    world._onResize(lab);
+    if (world.lineTotal && world._frameLine) world._frameLine(world.lineTotal, world.lineDepth);
   }
 
   function show() {
@@ -335,6 +339,11 @@
       } catch (e) { }
       worldReady = true;
       if (boot) boot.style.display = 'none';
+      if (window.ResizeObserver && !lab._twinResize) {
+        lab._twinResize = new ResizeObserver(function () { fitLab(); });
+        lab._twinResize.observe(lab);
+      }
+      fitLab();
       // 调试/自动化检查用：暴露实例，方便确认模型有没有替换成功
       window.__WFTWIN = { world: world, devices: TWIN_DEVICES };
       TWIN_DEVICES.forEach(function (d) {
@@ -466,9 +475,15 @@
     });
 
     activeKey = firstRun;
-    // 滑座沿前排地轨移到当前步骤的设备前，镜头保持整排
-    if (world.setRobotTarget) {
-      try { world.setRobotTarget(activeKey); } catch (e) { }
+    // 滑座沿前排地轨移到正在跑的工站前。机械臂自己不作为落点。
+    var stationKey = null;
+    TWIN_DEVICES.forEach(function (d) {
+      if (stationKey || d.key === 'robot') return;
+      var st = (by[d.key] || {}).state;
+      if (st === 'running' || st === 'paused') stationKey = d.key;
+    });
+    if (world.setRobotTarget && stationKey) {
+      try { world.setRobotTarget(stationKey); } catch (e) { }
     }
     if (world.setDeviceAct) {
       try { world.setDeviceAct(runningActs(by)); } catch (e) { }
@@ -514,7 +529,14 @@
       };
       return lockAct[cmd] || null;
     }
-    if (dev === 'gn_quick_carrier_exchange' && (cmd === 1 || cmd === 2)) return 'slide';
+    if (dev === 'gn_quick_carrier_exchange') {
+      var quickAct = {
+        1: 'x-', 2: 'x+', 3: 'z1-', 4: 'z1+', 5: 'z2-', 6: 'z2+',
+        7: 'push-', 8: 'push+', 9: 'z3-', 10: 'z3+',
+        11: 'z3+', 12: 'z3-', 14: 'home'
+      };
+      return quickAct[cmd] || null;
+    }
     return null;
   }
 
@@ -552,13 +574,188 @@
   }
   setInterval(pulseGlows, 50);
 
+  // 仿真档的步骤往往几十毫秒就结束，画面来不及动。这里按工作流顺序自己演，
+  // 每步停够看清，全部演完再把画面交回真机读数。
+  var RAIL = ['oven', 'lock', 'quick', 'centrifuge', 'vacuum', 'liquid', 'tube', 'stack', 'solid', 'system'];
+  var ARM_STATION = {
+    1: 'oven', 2: 'lock', 3: 'quick', 4: 'centrifuge', 5: 'vacuum',
+    6: 'liquid', 7: 'tube', 8: 'stack', 9: 'solid', 10: 'system',
+    oven: 'oven', locking: 'lock', lock: 'lock',
+    quick_change: 'quick', quick: 'quick',
+    centrifuge: 'centrifuge', vacuum_oven: 'vacuum', vacuum: 'vacuum',
+    nine9320: 'liquid', tube: 'tube', stack: 'stack', solid: 'solid',
+    finished_area: 'system'
+  };
+  var STEP_MS = 1200;
+  var playing = false;
+  var playTimer = null;
+  var playlist = [];
+  var playIndex = 0;
+  var railIdx = RAIL.indexOf('stack');
+  var waitSince = 0;
+
+  function mapArmStation(v) {
+    if (v == null || v === '') return null;
+    var s = String(v);
+    return ARM_STATION[s] || ARM_STATION[s.toLowerCase()] || null;
+  }
+
+  function orderedNodes() {
+    var F = window.__WFED;
+    var data = F && F.state && F.state.wf && F.state.wf.data;
+    var nodes = (data && data.nodes) || [];
+    var edges = (data && data.edges) || [];
+    var indeg = {};
+    var children = {};
+    var byId = {};
+    nodes.forEach(function (n) {
+      if (!n || !n.uuid) return;
+      indeg[n.uuid] = 0;
+      children[n.uuid] = [];
+      byId[n.uuid] = n;
+    });
+    edges.forEach(function (e) {
+      if (!e || indeg[e.target_node_uuid] == null || !children[e.source_node_uuid]) return;
+      children[e.source_node_uuid].push(e.target_node_uuid);
+      indeg[e.target_node_uuid]++;
+    });
+    var q = [];
+    nodes.forEach(function (n) { if (n && n.uuid && indeg[n.uuid] === 0) q.push(n.uuid); });
+    var out = [];
+    var seen = {};
+    while (q.length) {
+      var u = q.shift();
+      if (seen[u]) continue;
+      seen[u] = 1;
+      if (byId[u]) out.push(byId[u]);
+      (children[u] || []).forEach(function (v) {
+        indeg[v]--;
+        if (indeg[v] <= 0) q.push(v);
+      });
+    }
+    nodes.forEach(function (n) { if (n && n.uuid && !seen[n.uuid]) out.push(n); });
+    return out;
+  }
+
+  function armDestination(node) {
+    var cmd = node.param && node.param.cmd_type;
+    var mapped = mapArmStation(node.param && node.param.station);
+    if (cmd === 3 || cmd === 4) return mapped || RAIL[railIdx] || 'stack';
+    if (cmd === 1) return RAIL[Math.max(0, railIdx - 1)];
+    if (cmd === 2) return RAIL[Math.min(RAIL.length - 1, railIdx + 1)];
+    if (mapped) return mapped;
+    if (cmd === 7) return 'stack';
+    return null;
+  }
+
+  function buildPlaylist() {
+    railIdx = RAIL.indexOf('stack');
+    if (railIdx < 0) railIdx = 0;
+    var list = [];
+    orderedNodes().forEach(function (n) {
+      var key = resolveKey(n.device_name);
+      if (!key) return;
+      var kind = motionKind(n);
+      var armTo = key === 'robot' ? armDestination(n) : key;
+      if (armTo) {
+        var at = RAIL.indexOf(armTo);
+        if (at >= 0) railIdx = at;
+      }
+      if (!armTo && !kind) return;
+      list.push({ key: key, kind: kind, armTo: armTo });
+    });
+    return list;
+  }
+
+  function paintStep(step, index, total) {
+    TWIN_DEVICES.forEach(function (d) {
+      var on = step && (d.key === step.key || d.key === step.armTo || (d.key === 'robot' && step.armTo));
+      if (world && world.setDeviceStatus) world.setDeviceStatus(d.key, on ? 'busy' : 'idle');
+      styleLabel(d.key, on ? 'run' : '');
+    });
+    if (statusEl) {
+      statusEl.textContent = '演示 ' + index + '/' + total;
+      statusEl.className = 'wft-status live';
+    }
+    if (tipEl) tipEl.textContent = '仿真演示中，机械臂沿地轨走向当前步骤';
+  }
+
+  function advancePlayback() {
+    if (!playing) return;
+    if (!world) {
+      playTimer = setTimeout(advancePlayback, 200);
+      return;
+    }
+    if (playIndex >= playlist.length) {
+      finishPlayback();
+      return;
+    }
+    var step = playlist[playIndex];
+    if ((step.key === 'lock' || step.key === 'quick') && step.kind &&
+        (!world._motions || !world._motions[step.key])) {
+      if (!waitSince) waitSince = Date.now();
+      if (Date.now() - waitSince < 8000) {
+        playTimer = setTimeout(advancePlayback, 200);
+        return;
+      }
+    }
+    waitSince = 0;
+    playIndex++;
+    var act = {};
+    if (step.key && step.kind) act[step.key] = step.kind;
+    try { if (world.setSimPlaying) world.setSimPlaying(true); } catch (e) { }
+    try { if (world.setDeviceAct) world.setDeviceAct(act, true); } catch (e2) { }
+    try { if (step.armTo && world.setRobotTarget) world.setRobotTarget(step.armTo); } catch (e3) { }
+    paintStep(step, playIndex, playlist.length);
+    playTimer = setTimeout(advancePlayback, STEP_MS);
+  }
+
+  function finishPlayback() {
+    playing = false;
+    if (playTimer) { clearTimeout(playTimer); playTimer = null; }
+    if (world && world.setDeviceAct) {
+      try { world.setDeviceAct({}, true); } catch (e) { }
+    }
+    if (world && world.setSimPlaying) world.setSimPlaying(false);
+    TWIN_DEVICES.forEach(function (d) { styleLabel(d.key, ''); });
+    if (statusEl) {
+      statusEl.textContent = '已结束';
+      statusEl.className = 'wft-status done';
+    }
+    if (tipEl) tipEl.textContent = '演示结束，画面回到真机位置';
+  }
+
+  function startPlayback() {
+    if (playTimer) { clearTimeout(playTimer); playTimer = null; }
+    playlist = buildPlaylist();
+    playIndex = 0;
+    playing = true;
+    if (!playlist.length) {
+      finishPlayback();
+      if (tipEl) tipEl.textContent = '这条工作流没有能驱动三维模型的步骤';
+      return;
+    }
+    if (world && world.setSimPlaying) world.setSimPlaying(true);
+    if (world && world.resetRobotRoute) {
+      try { world.resetRobotRoute(); } catch (e) { }
+    }
+    advancePlayback();
+  }
+
   function render(snap) {
+    if (playing) {
+      ensureDom();
+      if (!visible) show();
+      lastSnap = snap;
+      return;
+    }
     ensureDom();
     if (!visible) show();
     else bootWorld();
     lastSnap = snap;
     var by = rollupByKey(snap);
     if (world) world._robotHold = !!(snap && snap.paused);
+    if (world && world.setSimPlaying) world.setSimPlaying(!(snap && snap.finished));
     applyVisualStates(by);
 
     var c = ((snap && snap.summary) || {}).counts || {};
@@ -589,22 +786,28 @@
     lastSnap = null;
     lastByKey = {};
     activeKey = null;
+    if (world && world.setSimPlaying) world.setSimPlaying(true);
     if (world && world.resetRobotRoute) {
       try { world.resetRobotRoute(); } catch (e) { }
     }
     if (world && world.resetStationMotions) {
       try { world.resetStationMotions(); } catch (e) { }
     }
-    applyVisualStates(rollupByKey({ states: {} }));
     if (statusEl) {
-      statusEl.textContent = '启动中…';
+      statusEl.textContent = '演示准备…';
       statusEl.className = 'wft-status live';
     }
-    if (tipEl) tipEl.textContent = '正在连接运行状态…';
+    if (tipEl) tipEl.textContent = '按工作流顺序演示，不跟随真机读数';
+    startPlayback();
   }
 
   function onDone(snap) {
+    if (playing) {
+      lastSnap = snap || lastSnap;
+      return;
+    }
     if (snap) render(snap);
+    if (world && world.setSimPlaying) world.setSimPlaying(false);
     if (statusEl) {
       statusEl.textContent = '已结束';
       statusEl.className = 'wft-status done';

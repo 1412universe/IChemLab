@@ -472,8 +472,8 @@ function getSize(t){ return SIZE_TABLE[t]||[40,35]; }
 const MODEL_FILES={
   // 页面从网站根路径打开，相对 models/ 会请求到 /models/ 并 404。文件在 /static/models/。
   oven:'/static/models/oven.glb',
-  lock:'/static/models/lock.glb?v=20261201a',
-  quick:'/static/models/quick.glb?v=20261203b',
+  lock:'/static/models/lock-d366.glb?v=20261204a',
+  quick:'/static/models/quick-d366.glb?v=20261204a',
   // 离心机模型暂缺，继续用程序化几何体
   vacuum:'/static/models/vacuum.glb',
   liquid:'/static/models/liquid.glb?v=20261203b',
@@ -754,7 +754,8 @@ class World3D {
         const pose=MODEL_POSE[key] || MODEL_POSE[poseName];
         if(pose) root.rotation.set(pose[0], pose[1], pose[2]);
         // 锁紧这份是米制装配。地轨模型自己带 69 倍缩放。其他工站已经按约 69 单位/米导出。
-        if(key==='lock' || key==='gn_lock') root.scale.setScalar(68.97);
+        // 这两份新装配是米制。换载具先绕 Z 把底面转到 +Y，再放大。
+        if(key==='lock' || key==='gn_lock' || key==='quick' || key==='gn_quick') root.scale.setScalar(68.97);
         root.updateMatrixWorld(true);
         let bb=new T.Box3().setFromObject(root);
         const size=bb.getSize(new T.Vector3());
@@ -1162,9 +1163,16 @@ class World3D {
     this._robotPolling=true;
     const self=this;
     fetch('/api/robot/state').then(function(r){ return r.json(); }).then(function(data){
-      if(data && data.joints) self.setRobotJoints(data.joints);
-      if(data && data.rail_x!=null) self.setRobotRailPlc(data.rail_x);
-      if(data && typeof data.gripper_mm==='number') self.setGripperOpening(data.gripper_mm);
+      if(!data) return;
+      if(data.joints) self.setRobotJoints(data.joints);
+      if(typeof data.gripper_mm==='number') self.setGripperOpening(data.gripper_mm);
+      // 试运行时滑座和工站跟步骤走。地轨和轴反馈先记下，结束后再贴回真机。
+      if(self._simPlaying) return;
+      if(data.rail_x!=null) self.setRobotRailPlc(data.rail_x);
+      if(data.lock) self.setLockLive(data.lock);
+      else self.setLockLive(null);
+      if(data.quick) self.setQuickLive(data.quick);
+      else self.setQuickLive(null);
     }).catch(function(){}).finally(function(){ self._robotPolling=false; });
   }
 
@@ -1387,7 +1395,7 @@ class World3D {
     const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
     const c=g && g.userData._carriage;
     if(!c || !c.parts.length) return;
-    if(this._robotLive){
+    if(this._robotLive && !this._simPlaying){
       this._placeArmRig();
       return;
     }
@@ -1432,10 +1440,17 @@ class World3D {
       }
     } else {
       c.arrivedAt=null;
-      const step=(360/Math.abs(k))*dt;
+      const pace=this._simPlaying ? 980 : 360;
+      const step=(pace/Math.abs(k))*dt;
       c.offset += Math.max(-step, Math.min(step, gap));
     }
     c.parts.forEach(function(p){ p.obj.position.x=p.x0+c.offset; });
+    this._placeArmRig();
+  }
+
+  /** 试运行期间步骤动画优先。空闲时再跟真机读数。 */
+  setSimPlaying(on){
+    this._simPlaying=!!on;
   }
 
   /** 把网格包围盒变到设备组坐标（Y 朝上）。 */
@@ -1446,13 +1461,65 @@ class World3D {
     return bb.applyMatrix4(new T.Matrix4().copy(group.matrixWorld).invert());
   }
 
+  /** 反馈毫米数换成场景位移，并限制在导轨长度内。0 就是模型里的装配位置。 */
+  _axisSpan(node, group, prop){
+    const b=node && this._groupBox(node, group);
+    if(!b) return 40;
+    const s=b.max[prop]-b.min[prop];
+    return s>10 ? s : 40;
+  }
+
+  _bindFingers(host, grip){
+    const meshes=[];
+    grip.traverse(function(o){
+      if(o.isMesh && o.name && o.name.indexOf('夹爪手指')>=0) meshes.push(o);
+    });
+    if(meshes.length<2) return [];
+    host.updateMatrixWorld(true);
+    const inv=new T.Matrix4().copy(host.matrixWorld).invert();
+    const centers=meshes.map(function(o){
+      const c=new T.Box3().setFromObject(o).getCenter(new T.Vector3()).applyMatrix4(inv);
+      return {o:o, c:c};
+    });
+    const mean=new T.Vector3();
+    centers.forEach(function(p){ mean.add(p.c); });
+    mean.multiplyScalar(1/centers.length);
+    let vx=0, vy=0, vz=0;
+    centers.forEach(function(p){
+      const d=p.c.clone().sub(mean);
+      vx+=d.x*d.x; vy+=d.y*d.y; vz+=d.z*d.z;
+    });
+    const prop=vx>=vy && vx>=vz ? 'x' : (vy>=vz ? 'y' : 'z');
+    const left=[], right=[];
+    centers.forEach(function(p){ (p.c[prop]<mean[prop] ? left : right).push(p); });
+    if(!left.length || !right.length) return [];
+    const makeSide=function(list, sign){
+      const pivot=new T.Group();
+      host.add(pivot);
+      host.updateMatrixWorld(true);
+      list.forEach(function(p){ pivot.attach(p.o); });
+      const dir=new T.Vector3();
+      dir[prop]=sign;
+      return {pivot:pivot, rest:pivot.position.clone(), dir:dir};
+    };
+    return [makeSide(left, -1), makeSide(right, 1)];
+  }
+
   /**
-   * 锁紧是装配树：X 带动 Y 梁，Y 带动滑块和双联 Z，
-   * Z1 是电爪、Z2 是电批。夹爪开合、电批旋转挂在对应轴上。
-   * 导轨、底座和板位留在模型里。
+   * 锁紧装配：X 带着 Y 梁和双联 Z，Y 带着滑块和双联 Z，
+   * Z1 是电批，Z2 是电爪。导轨和底座留在原处。
+   * 反馈按毫米，从模型当前姿态起算。
    */
   _bindLockRig(){
-    const g=this.deviceGroups && this.deviceGroups.lock;
+    const keys=['lock','gn_lock'];
+    let ok=false;
+    const self=this;
+    keys.forEach(function(key){ if(self._bindOneLock(key)) ok=true; });
+    return ok;
+  }
+
+  _bindOneLock(key){
+    const g=this.deviceGroups && this.deviceGroups[key];
     if(!g || g.userData._motion || !g.userData.modelRoot) return false;
     const found={};
     g.userData.modelRoot.traverse(function(o){ if(o.name && !found[o.name]) found[o.name]=o; });
@@ -1462,76 +1529,135 @@ class World3D {
     const grip=found['0602-D366-锁紧机构-标准版电爪'];
     const driver=found['0602-D366-锁紧机构-电批模组-D297'];
     if(!yMod || !slider || !zMod || !grip || !driver) return false;
+    const xRail=found['LGTH12-L10-500-BR-M40-E5'] || found['J01760002 三轴焊接底座-D366_默认<按加工>'];
+    const yRail=found['DGTH8-L10-400-BL-H20-E5-多优'] || found['J01760006 Y轴安装板-D366'];
+    const sx=this._axisSpan(xRail, g, 'x');
+    const sy=this._axisSpan(yRail, g, 'z');
+    const sz=this._axisSpan(zMod, g, 'y');
     const xP=new T.Group(), yP=new T.Group(), z1P=new T.Group(), z2P=new T.Group();
+    xP.name='lock-x'; yP.name='lock-y'; z1P.name='lock-z1'; z2P.name='lock-z2';
     g.add(xP); xP.add(yP); yP.add(z1P); yP.add(z2P);
-    g.updateMatrixWorld(true);
-    const take=function(pivot, node){ if(node) pivot.attach(node); };
-    take(z1P, grip);
-    take(z1P, found['J01760018 夹爪连接板-D366']);
-    take(z1P, found['J01760020 夹爪安装板-D366']);
-    take(z1P, found['J01760017 动子滑块-D366']);
-    take(z2P, driver);
-    take(z2P, found['J01760017 动子滑块-D366-02']);
-    g.updateMatrixWorld(true);
-    const bits=[];
-    z2P.traverse(function(o){
-      if(!o.isMesh || !o.name) return;
-      if(o.name.indexOf('批头')>=0 || o.name.indexOf('电批-骐鹏')>=0) bits.push(o);
-    });
-    let spinP=null;
-    if(bits.length){
-      let bb=null;
-      const self=this;
-      bits.forEach(function(o){
-        const b=self._groupBox(o, g);
-        if(b) bb=bb?bb.union(b):b.clone();
-      });
-      spinP=new T.Group();
-      if(bb) spinP.position.set((bb.min.x+bb.max.x)/2, (bb.min.y+bb.max.y)/2, (bb.min.z+bb.max.z)/2);
-      z2P.add(spinP);
+    const take=function(pivot, node){
+      if(!node) return;
       g.updateMatrixWorld(true);
-      bits.forEach(function(o){ spinP.attach(o); });
-    }
+      pivot.attach(node);
+    };
+    // Z1 电批，Z2 电爪。先拆出来，剩下的双联 Z 框架跟着 Y 走。
+    take(z1P, driver);
+    take(z2P, grip);
+    const fingers=this._bindFingers(z2P, grip);
     take(yP, slider);
+    take(yP, found['J03760004 Y轴拖链连接钣金-D366']);
     take(yP, zMod);
     take(xP, yMod);
-    g.updateMatrixWorld(true);
-    const fingerGroups={};
-    z1P.traverse(function(o){
-      if(!o.isMesh || !o.name || o.name.indexOf('夹爪手指')<0) return;
-      const key=o.name.replace(/_\d+$/, '');
-      (fingerGroups[key] || (fingerGroups[key]=[])).push(o);
-    });
-    const grips=[];
-    const selfBox=this;
-    Object.keys(fingerGroups).forEach(function(key){
-      const parts=fingerGroups[key].map(function(o){
-        const b=selfBox._groupBox(o, g);
-        return {o:o, cx:b ? (b.min.x+b.max.x)/2 : 0};
-      });
-      let min=Infinity, max=-Infinity;
-      parts.forEach(function(p){ if(p.cx<min) min=p.cx; if(p.cx>max) max=p.cx; });
-      const mid=(min+max)/2;
-      [-1, 1].forEach(function(side){
-        const list=parts.filter(function(p){ return side<0 ? p.cx<mid : p.cx>=mid; });
-        if(!list.length) return;
-        const cx=list.reduce(function(s,p){ return s+p.cx; }, 0)/list.length;
-        const pivot=new T.Group();
-        z1P.add(pivot);
-        g.updateMatrixWorld(true);
-        list.forEach(function(p){ pivot.attach(p.o); });
-        grips.push({pivot:pivot, rest:pivot.position.x, delta:(mid-cx)*0.72});
-      });
-    });
     g.userData._motion=true;
-    this._motions.lock={
-      kind:'rig', want:null, live:false, started:null,
-      x:{pivot:xP, rest:0, travel:-18, value:0, prop:'x'},
-      y:{pivot:yP, rest:0, travel:-14, value:0, prop:'z'},
-      z1:{pivot:z1P, rest:0, travel:-12, value:0, prop:'y'},
-      z2:{pivot:z2P, rest:0, travel:-12, value:0, prop:'y'},
-      grips:grips, gripValue:0, spin:spinP, spinAngle:0
+    const axis=function(name, pivot, prop, sign, span){
+      return {key:name, pivot:pivot, prop:prop, sign:sign, lo:-span, hi:span};
     };
+    if(!this._motions) this._motions={};
+    this._motions[key]={
+      kind:'rig', want:null, live:false, started:null, liveFb:this._lockLivePending||null,
+      x:{pivot:xP, rest:0, travel:-Math.min(18, sx), value:0, prop:'x'},
+      y:{pivot:yP, rest:0, travel:-Math.min(14, sy), value:0, prop:'z'},
+      z1:{pivot:z1P, rest:0, travel:-Math.min(12, sz), value:0, prop:'y'},
+      z2:{pivot:z2P, rest:0, travel:-Math.min(12, sz), value:0, prop:'y'},
+      axes:[
+        axis('x', xP, 'x', 1, sx),
+        axis('y', yP, 'z', 1, sy),
+        axis('z1', z1P, 'y', -1, sz),
+        axis('z2', z2P, 'y', -1, sz)
+      ],
+      fingers:fingers, grips:[], gripValue:0, spin:null, spinAngle:0
+    };
+    if(this._motions[key].liveFb) this._applyAxisFeed(this._motions[key], this._motions[key].liveFb);
+    return true;
+  }
+
+  /**
+   * 换载具：龙门上的动子带着两套 Z。Z1 是双联（含推块），Z2 是下压那套。
+   * 推块在 Z1 上再走一截。Z3 是旁边接料位的升降，不跟龙门。
+   */
+  _bindQuickRig(){
+    const keys=['quick','gn_quick'];
+    let ok=false;
+    const self=this;
+    keys.forEach(function(key){ if(self._bindOneQuick(key)) ok=true; });
+    return ok;
+  }
+
+  _bindOneQuick(key){
+    const g=this.deviceGroups && this.deviceGroups[key];
+    if(!g || g.userData._motion || !g.userData.modelRoot) return false;
+    const found={};
+    g.userData.modelRoot.traverse(function(o){ if(o.name && !found[o.name]) found[o.name]=o; });
+    const dual=found['0602-D366-换载具机构-双联Z轴模组-11'];
+    const single=found['0602-D366-换载具机构1-Z轴模组-11'];
+    const nest=found['0602-D366-换载具组件1'];
+    if(!dual || !single) return false;
+    const xRail=found['LGTH8-L10-400-BR-IN20-D4 丝杆模组-TOKK'] || found['J01760070 换载具龙门焊架-D366_默认<按加工>'];
+    const sx=this._axisSpan(xRail, g, 'x');
+    const sz1=this._axisSpan(dual, g, 'y');
+    const sz2=this._axisSpan(single, g, 'y');
+    const xP=new T.Group(), z1P=new T.Group(), z2P=new T.Group(), pushP=new T.Group(), z3P=new T.Group();
+    xP.name='quick-x'; z1P.name='quick-z1'; z2P.name='quick-z2';
+    pushP.name='quick-push'; z3P.name='quick-z3';
+    g.add(xP); xP.add(z1P); xP.add(z2P); z1P.add(pushP); g.add(z3P);
+    const take=function(pivot, node){
+      if(!node) return;
+      g.updateMatrixWorld(true);
+      pivot.attach(node);
+    };
+    const pull=function(root, pivot, test){
+      if(!root) return;
+      const kids=root.children.slice();
+      kids.forEach(function(ch){
+        if(test(ch.name||'')) take(pivot, ch);
+        else pull(ch, pivot, test);
+      });
+    };
+    const isPush=function(name){ return name.indexOf('推块')>=0; };
+    const isZCar=function(name){
+      if(!name || isPush(name)) return false;
+      if(/丝杆|滑轨|轴承|电机|法兰|光电|铝挤|欧姆龙|拖链/.test(name) && name.indexOf('螺母')<0) return false;
+      return /螺母|滑块|安装板|安装版|拼接|工件|下压|转换|挡光|动子/.test(name);
+    };
+    const isZ3=function(name){
+      if(!name || /底座/.test(name)) return false;
+      return /动安装|载具|顶锥/.test(name);
+    };
+    pull(dual, pushP, isPush);
+    pull(dual, z1P, isZCar);
+    take(xP, dual);
+    pull(single, z2P, isZCar);
+    take(xP, single);
+    take(xP, found['J01760071 动子安装板-D366']);
+    take(xP, found['J01760073 动子安装竖板-D366']);
+    take(xP, found['J01760072 加强筋-D366']);
+    const sz3=this._axisSpan(nest, g, 'y');
+    pull(nest, z3P, isZ3);
+    g.userData._motion=true;
+    const pushBox=this._groupBox(pushP, g);
+    let pushProp='x', pushSpan=20;
+    if(pushBox){
+      const dx=pushBox.max.x-pushBox.min.x, dz=pushBox.max.z-pushBox.min.z;
+      pushProp=dx>=dz ? 'x' : 'z';
+      pushSpan=Math.max(dx, dz, 24);
+    }
+    const axis=function(name, pivot, prop, sign, span){
+      return {key:name, pivot:pivot, prop:prop, sign:sign, lo:-span, hi:span};
+    };
+    if(!this._motions) this._motions={};
+    this._motions[key]={
+      kind:'qrig', want:null, live:false, started:null, liveFb:this._quickLivePending||null,
+      axes:[
+        axis('x', xP, 'x', -1, sx),
+        axis('z1', z1P, 'y', -1, sz1),
+        axis('z2', z2P, 'y', -1, sz2),
+        axis('push', pushP, pushProp, 1, pushSpan),
+        axis('z3', z3P, 'y', -1, sz3)
+      ]
+    };
+    if(this._motions[key].liveFb) this._applyAxisFeed(this._motions[key], this._motions[key].liveFb);
     return true;
   }
 
@@ -1755,14 +1881,14 @@ class World3D {
     };
     bindSpin('stack');
     if(!self._bindLockRig()) bindSlide('lock', -18);
-    bindSlide('quick', -16);
+    if(!self._bindQuickRig()) bindSlide('quick', -16);
     bindLift('vacuum', 'color(Legacy)-6');
     bindNamedDoor('solid', ['clear glass', 'clear glass_clonedChild']);
     bindOvenDoor('oven');
   }
 
   /** 运行中的步骤点亮对应动作。步骤很短时也保持约 1.7 秒，方便看清。 */
-  setDeviceAct(active){
+  setDeviceAct(active, replace){
     if(!this._motions) return;
     const now=this.clock ? this.clock.getElapsedTime() : 0;
     const self=this;
@@ -1773,6 +1899,9 @@ class World3D {
       if(on){
         m.want=active[k];
         if(m.started==null) m.started=now;
+      } else if(replace){
+        m.want=null;
+        m.started=null;
       }
     });
   }
@@ -1785,6 +1914,7 @@ class World3D {
       m.want=null; m.live=false; m.started=null; m.value=0; m.fb=null;
       if(m.kind==='spin'){ m.angle=0; m.pivot.rotation.y=0; }
       else if(m.kind==='rig') self._applyLockRig(m, true);
+      else if(m.kind==='qrig') self._applyAxisFeed(m, m.liveFb);
       else self._applyStationMotion(m);
     });
   }
@@ -1796,11 +1926,54 @@ class World3D {
     m.fb=(fb && typeof fb==='object') ? fb : null;
   }
 
+  /** PLC 轴反馈，单位是轴的用户单位，和地轨一样按毫米用。只在真机读数到来时盖过步骤动画。 */
+  setLockLive(fb){
+    this._lockLivePending=fb || null;
+    const self=this;
+    ['lock','gn_lock'].forEach(function(key){
+      const m=self._motions && self._motions[key];
+      if(m && m.kind==='rig') m.liveFb=fb || null;
+    });
+  }
+
+  setQuickLive(fb){
+    this._quickLivePending=fb || null;
+    const self=this;
+    ['quick','gn_quick'].forEach(function(key){
+      const m=self._motions && self._motions[key];
+      if(m && m.kind==='qrig') m.liveFb=fb || null;
+    });
+  }
+
+  _applyAxisFeed(m, fb){
+    if(!m || !m.axes) return;
+    const src=fb || {};
+    const MM=68.97/1000;
+    m.axes.forEach(function(a){
+      const raw=Number(src[a.key]);
+      let d=(isFinite(raw) ? raw : 0) * a.sign * MM;
+      if(d<a.lo) d=a.lo;
+      if(d>a.hi) d=a.hi;
+      a.pivot.position[a.prop]=d;
+    });
+    if(m.fingers && typeof src.jaw==='number' && isFinite(src.jaw)){
+      const half=Math.max(0, src.jaw)/1000*68.97/2;
+      m.fingers.forEach(function(f){
+        f.pivot.position.set(
+          f.rest.x+f.dir.x*half,
+          f.rest.y+f.dir.y*half,
+          f.rest.z+f.dir.z*half
+        );
+      });
+    }
+  }
+
   _tickLockRig(m, dt){
+    if(m.liveFb && !this._simPlaying){ this._applyAxisFeed(m, m.liveFb); return; }
     const w=m.want;
     const ease=Math.min(1, dt*3.5);
     const fb=m.fb;
-    if(fb){
+    if(fb && !this._simPlaying){
       // 与 sim_plc._LOCK_TRAVEL 同一把尺：负脉冲 = 向左 = 通道值 +1
       const FULL=32767;
       const map=function(v){
@@ -1841,6 +2014,22 @@ class World3D {
     m.z2.pivot.position[m.z2.prop]=m.z2.rest+m.z2.travel*m.z2.value+dip;
   }
 
+  _tickQuickRig(m, dt){
+    const w=m.want;
+    const ease=Math.min(1, dt*3.5);
+    (m.axes||[]).forEach(function(a){
+      let goal=0;
+      if(w===a.key+'-') goal=1;
+      else if(w===a.key+'+') goal=-1;
+      const cur=a.value||0;
+      a.value=cur+(goal-cur)*ease;
+      let d=a.value*a.hi*0.72*(a.sign||1);
+      if(d<a.lo) d=a.lo;
+      if(d>a.hi) d=a.hi;
+      a.pivot.position[a.prop]=d;
+    });
+  }
+
   _applyLockRig(m){
     ['x','y','z1','z2'].forEach(function(k){
       const c=m[k];
@@ -1876,6 +2065,11 @@ class World3D {
       if(m.kind==='spin'){
         if(m.want) m.angle+=2.8*dt;
         m.pivot.rotation.y=m.angle;
+        return;
+      }
+      if(m.kind==='qrig'){
+        if(m.liveFb && !self._simPlaying){ self._applyAxisFeed(m, m.liveFb); return; }
+        self._tickQuickRig(m, dt);
         return;
       }
       if(m.kind==='rig'){ self._tickLockRig(m, dt); return; }

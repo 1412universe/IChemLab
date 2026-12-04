@@ -42,7 +42,7 @@
           "cross_section_type": "rectangle"
         },
         "param": {
-          "station": "stack",
+          "station": 8,
           "item_type": "plate",
           "number": 1,
           "x_speed": 300,
@@ -55,7 +55,8 @@
         "lab_node_type": "Device",
         "template_uuid": "",
         "template_name": "pick",
-        "resource_name": "gn_robotic_arm"
+        "resource_name": "gn_robotic_arm",
+        "_foldGroup": "fg1_7c792e"
       },
       {
         "uuid": "1c216387-8662-4b93-b25c-dfa833405e26",
@@ -94,7 +95,7 @@
           "cross_section_type": "rectangle"
         },
         "param": {
-          "station": "nine9320",
+          "station": 6,
           "item_type": "plate",
           "number": 1,
           "x_speed": 300,
@@ -107,7 +108,8 @@
         "lab_node_type": "Device",
         "template_uuid": "",
         "template_name": "place",
-        "resource_name": "gn_robotic_arm"
+        "resource_name": "gn_robotic_arm",
+        "_foldGroup": "fg1_7c792e"
       },
       {
         "uuid": "adf03f20-6cbe-4123-af9b-e7c5b330889f",
@@ -118,7 +120,7 @@
         "pose": {
           "layout": "x-y",
           "position": {
-            "x": 1030,
+            "x": 1020,
             "y": 48,
             "z": 0
           },
@@ -146,7 +148,7 @@
           "cross_section_type": "rectangle"
         },
         "param": {
-          "station": "stack",
+          "station": 8,
           "item_type": "plate",
           "number": 1,
           "x_speed": 300,
@@ -159,7 +161,8 @@
         "lab_node_type": "Device",
         "template_uuid": "",
         "template_name": "place",
-        "resource_name": "gn_robotic_arm"
+        "resource_name": "gn_robotic_arm",
+        "_foldGroup": "fg1_7c792e"
       },
       {
         "uuid": "d5582886-6a69-4e30-b3a7-75bded240e1b",
@@ -170,7 +173,7 @@
         "pose": {
           "layout": "x-y",
           "position": {
-            "x": 690,
+            "x": 696,
             "y": 48,
             "z": 0
           },
@@ -198,7 +201,7 @@
           "cross_section_type": "rectangle"
         },
         "param": {
-          "station": "nine9320",
+          "station": 6,
           "item_type": "plate",
           "number": 1,
           "x_speed": 300,
@@ -211,7 +214,8 @@
         "lab_node_type": "Device",
         "template_uuid": "",
         "template_name": "pick",
-        "resource_name": "gn_robotic_arm"
+        "resource_name": "gn_robotic_arm",
+        "_foldGroup": "fg1_7c792e"
       }
     ],
     "edges": [
@@ -240,7 +244,6 @@
         "target_handle_io": "target"
       }
     ],
-    "embeds": [],
-    "folds": []
+    "embeds": []
   }
 }

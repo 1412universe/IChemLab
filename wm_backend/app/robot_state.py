@@ -1,9 +1,10 @@
 """把控制器关节角、地轨位置和电爪开合交给仿真页面。
 
 关节走艾利特 FB1 ``192.168.6.7:30004`` 的只读订阅。
-地轨走 PLC ``192.168.6.6`` 的 ``Robot_XPosFB``，读不到就只同步关节。
+地轨、锁紧四轴、换载具五轴走 PLC ``192.168.6.6``，读不到就只同步关节。
 电爪开合走同一台控制器 29999 的全局变量「读取位置」，单位毫米。
-只发 ``variable -get``，不改这个变量，也不发开合指令。
+锁紧夹爪开合读 ``Lock_JawPosition``，只读。
+只发 ``variable -get``，不改这个变量，也不发开合或轴运动指令。
 """
 
 from __future__ import annotations
@@ -21,12 +22,21 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _ELITE_PATH = os.path.join(_ROOT, "wm_action", "elite_cs_state.py")
 _HOST = os.environ.get("ELITE_JOINT_HOST", "192.168.6.7")
 _OPC_URL = os.environ.get("GN_OPCUA_URL", "opc.tcp://192.168.6.6:4840")
-_RAIL_NODE = "ns=4;s=|var|Inovance-X86-Linux.Application.OPC_UA.Robot_XPosFB"
+_OPC_PREFIX = "ns=4;s=|var|Inovance-X86-Linux.Application.OPC_UA."
+_RAIL_NODE = _OPC_PREFIX + "Robot_XPosFB"
+_LOCK_AXES = (("x", "Lock_XPosFB"), ("y", "Lock_YPosFB"),
+              ("z1", "Lock_Z1PosFB"), ("z2", "Lock_Z2PosFB"))
+_QUICK_AXES = (("x", "QuickChange_XPosFB"), ("z1", "QuickChange_Z1PosFB"),
+               ("z2", "QuickChange_Z2PosFB"), ("push", "QuickChange_PushPosFB"),
+               ("z3", "QuickChange_Z3PosFB"))
 _DASH_PORT = 29999
 _GRIP_VAR = "读取位置"
 
 _lock = threading.Lock()
-_state = {"joints": None, "rail_x": None, "gripper_mm": None, "error": "", "updated": 0.0}
+_state = {
+    "joints": None, "rail_x": None, "gripper_mm": None,
+    "lock": None, "quick": None, "error": "", "updated": 0.0,
+}
 _started = False
 
 
@@ -42,6 +52,33 @@ def _load_reader():
 def _read_rail(client):
     node = client.get_node(_RAIL_NODE)
     return int(node.get_value())
+
+
+def _read_axes(client, pairs):
+    out = {}
+    for key, name in pairs:
+        out[key] = int(client.get_node(_OPC_PREFIX + name).get_value())
+    return out
+
+
+def _read_stations(client):
+    """锁紧、换载具的轴反馈。只读。某一台读失败就让那一台空着。"""
+    lock = quick = None
+    try:
+        lock = _read_axes(client, _LOCK_AXES)
+        try:
+            lock["jaw"] = float(client.get_node(_OPC_PREFIX + "Lock_JawPosition").get_value())
+        except Exception:
+            lock["jaw"] = None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("锁紧轴反馈读不到：%s", exc)
+        lock = None
+    try:
+        quick = _read_axes(client, _QUICK_AXES)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("换载具轴反馈读不到：%s", exc)
+        quick = None
+    return lock, quick
 
 
 def _dash_connect():
@@ -105,8 +142,11 @@ def _loop():
                 opc = Client(_OPC_URL, timeout=2)
                 opc.connect()
             rail = _read_rail(opc)
+            lock_fb, quick_fb = _read_stations(opc)
             with _lock:
                 _state["rail_x"] = rail
+                _state["lock"] = lock_fb
+                _state["quick"] = quick_fb
             next_opc = now + 0.2
         except Exception as exc:  # noqa: BLE001
             logger.warning("地轨反馈读不到：%s", exc)
@@ -118,6 +158,8 @@ def _loop():
             opc = None
             with _lock:
                 _state["rail_x"] = None
+                _state["lock"] = None
+                _state["quick"] = None
             next_opc = now + 5.0
         if now < next_grip:
             continue
@@ -151,6 +193,8 @@ def snapshot() -> dict:
             "joints": joints,
             "rail_x": _state["rail_x"],
             "gripper_mm": _state["gripper_mm"],
+            "lock": _state["lock"],
+            "quick": _state["quick"],
             "error": _state["error"],
             "age": (time.time() - _state["updated"]) if _state["updated"] else None,
         }
