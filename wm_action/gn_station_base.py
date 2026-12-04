@@ -347,6 +347,9 @@ class GNStationClient:
             ok_type = self.plc.write(cmd_type_node, int(cmd_type))
         ok_trig = self.plc.write(trig_node, 1)
         if not (ok_type and ok_trig):
+            self.plc.write(trig_node, 0)
+            if cmd_type is not None:
+                self.plc.write(cmd_type_node, 0)
             raise ValueError(f"{desc} 指令写入失败（连接可能已断开，请重试）")
 
         completed = False
