@@ -83,9 +83,9 @@ def print_status(robot) -> None:
 ROBOT_ACTIONS = {
     "1": ("使能", "enable"),
     "2": ("失能", "disable"),
-    "3": ("复位", "reset"),
-    "4": ("回原点", "go_home"),
-    "5": ("停止", "stop"),
+    "3": ("机械手复位（仅机械手，CmdType=7）", "reset"),
+    "4": ("整站复位（System_ResetTrig，会动全部工站，慎用）", "go_home"),
+    "5": ("整站停止（System_StopTrig，会停全部工站）", "stop"),
 }
 
 

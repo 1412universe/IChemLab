@@ -168,27 +168,44 @@ class RoboticArmDevice(GNStationClient):
     def disable(self, timeout: float = 60.0) -> dict:
         return self._robot_cmd(RobotCommand.DISABLE, "失能", timeout)
 
-    @action(description="复位到安全姿态 (CmdType=7)。是否松夹爪待现场确认，勿在持件时调用")
+    @action(description="仅复位机械手到安全姿态 (CmdType=7，不动其他工站)。是否松夹爪待现场确认，勿在持件时调用")
     def reset(self, timeout: float = 120.0) -> dict:
         return self._robot_cmd(RobotCommand.RESET, "复位", timeout)
 
-    @action(description="系统复位/回原点 (System_ResetTrig → System_ResetCompleteFB)")
+    @not_action
     def go_home(self, timeout: float = 180.0) -> dict:
-        logger.info("机械手：系统复位/回原点...")
-        self.ensure_idle()
-        self.set_node_value("System_ResetTrig", 1)
-        if not self.wait_true("System_ResetCompleteFB", timeout=timeout, description="系统复位完成"):
-            raise ValueError(f"复位失败，Error_code={self.get_node_value('Robot_Error_code', force_read=True)}")
-        self.set_node_value("System_ResetTrig", 0)
-        return {"success": True, "message": "系统复位/回原点完成"}
+        """兼容旧脚本的内部入口：实际触发整站系统复位（System_ResetTrig），会同时驱动全部工站。
 
-    @action(description="紧急停止 (System_StopTrig)")
+        整站复位已统一收敛至 `gn_workstation.system_reset`（系统总控 → 系统总复位），
+        避免在机械手面板误触全站复位。
+        """
+        logger.info("机械手：系统复位/回原点（System_ResetTrig，联动全站）...")
+        self.ensure_idle()
+        if not self.set_node_value("System_ResetTrig", 1):
+            raise ValueError("System_ResetTrig 写入失败")
+        try:
+            done = self.wait_true("System_ResetCompleteFB", timeout=timeout, description="系统复位完成")
+        finally:
+            self.set_node_value("System_ResetTrig", 0)
+        if not done:
+            raise ValueError(f"整站复位失败，Error_code={self.get_node_value('Robot_Error_code', force_read=True)}")
+        ready = self.get_node_value("System_IsReady", force_read=True)
+        device_error = self.get_node_value("Device_error", force_read=True)
+        if ready == 0 or device_error:
+            raise ValueError(
+                f"整站复位完成信号已到，但整站状态异常（System_IsReady={ready}, Device_error={device_error}），请到现场触摸屏排查报警"
+            )
+        return {"success": True, "message": "整站系统复位完成"}
+
+    @action(description="整站紧急停止 (System_StopTrig，会停止全站所有工站，不仅限于机械手)")
     def stop(self) -> dict:
-        logger.info("机械手：停止...")
+        logger.info("机械手：触发整站停止（System_StopTrig）...")
         self.set_node_value("System_StopTrig", 1)
-        time.sleep(0.2)
-        self.set_node_value("System_StopTrig", 0)
-        return {"success": True, "message": "停止命令已下发"}
+        try:
+            time.sleep(0.2)
+        finally:
+            self.set_node_value("System_StopTrig", 0)
+        return {"success": True, "message": "整站停止命令已下发"}
 
     @action(description="仅 X 平移到某工站，不抓放（调试用）。" + _STATION_HINT)
     def move_to_station(self, station: str, item_type: str = ITEM_PLATE,
@@ -285,6 +302,8 @@ class RoboticArmDevice(GNStationClient):
         ok_type = self.set_node_value("Robot_CmdType", int(cmd_type))
         ok_trig = self.set_node_value("Robot_CmdTrig", 1)
         if not (ok_type and ok_trig):
+            self.set_node_value("Robot_CmdTrig", 0)
+            self.set_node_value("Robot_CmdType", 0)
             raise ValueError(f"{description} 指令写入失败（连接可能已断开，请重试）")
 
         done = False
@@ -304,8 +323,11 @@ class RoboticArmDevice(GNStationClient):
         finally:
             self.set_node_value("Robot_CmdTrig", 0)
             self.set_node_value("Robot_CmdType", 0)
+        error_code = self.get_node_value("Robot_Error_code", force_read=True)
         if not done:
-            raise ValueError(f"{description} 未完成/未到位，Error_code={self.get_node_value('Robot_Error_code', force_read=True)}")
+            raise ValueError(f"{description} 未完成/未到位，Error_code={error_code}")
+        if error_code:
+            raise ValueError(f"{description} 结束时机器人报警，Error_code={error_code}，请到现场核对")
         logger.info(f"{description} 完成")
 
     @not_action
@@ -344,8 +366,8 @@ class RoboticArmDevice(GNStationClient):
             "cmd_type": self.get_node_value("Robot_CmdType", force_read=True),
             "cmd_trig": self.get_node_value("Robot_CmdTrig", force_read=True),
             "module_no": self.get_node_value("Robot_ModuleNoSet", force_read=True),
-            # PLC 固件暂未支持以下 1.3.6 新增节点，先注释忽略，升级后再启用
-            # "system_ready": self.get_node_value("System_IsReady", force_read=True),
+            "system_ready": self.get_node_value("System_IsReady", force_read=True),
+            "device_error": self.get_node_value("Device_error", force_read=True),
             "reset_complete": self.get_node_value("System_ResetCompleteFB", force_read=True),
             "error_code": self.get_node_value("Robot_Error_code", force_read=True),
             "stack_column": rotary_stack.current_column(self),

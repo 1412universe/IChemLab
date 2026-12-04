@@ -31588,31 +31588,8 @@ window.GN_NODE_LIBRARY = {
      }
     },
     {
-     "name": "go_home",
-     "label": "机械臂回零",
-     "inRealWorkflow": false,
-     "count": 0,
-     "params": {
-      "timeout": {
-       "type": "number",
-       "default": 180,
-       "min": 1,
-       "max": 3600,
-       "meta": {
-        "key": "timeout",
-        "label": "动作超时",
-        "unit": "s",
-        "rw": "—",
-        "desc": "上位机侧等待本节点完成的超时上限；超时判失败"
-       },
-       "unit": "s",
-       "desc": "上位机侧等待本节点完成的超时上限；超时判失败"
-      }
-     }
-    },
-    {
      "name": "reset",
-     "label": "机械臂复位",
+     "label": "机械臂复位（仅机械手）",
      "inRealWorkflow": false,
      "count": 0,
      "params": {
@@ -31635,7 +31612,7 @@ window.GN_NODE_LIBRARY = {
     },
     {
      "name": "stop",
-     "label": "机械臂停止",
+     "label": "整站紧急停止（全站）",
      "inRealWorkflow": false,
      "count": 0,
      "params": {}

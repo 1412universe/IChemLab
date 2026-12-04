@@ -115,29 +115,41 @@ class GNWorkstation(WorkstationBase):
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 
-    @action(description="System_ResetTrig → 等 System_ResetCompleteFB")
+    @action(description="整站系统复位 (System_ResetTrig → System_ResetCompleteFB，会同时驱动全部工站回零/复位)")
     def system_reset(self, timeout: float = 180.0) -> dict:
         try:
             if not self.plc.write_with_retry("System_ResetTrig", 1):
                 return {"success": False, "error": "System_ResetTrig 写入失败"}
-            ok = self.plc.wait_true(
-                "System_ResetCompleteFB", timeout=timeout, description="整站系统复位完成"
-            )
-            self.plc.write_with_retry("System_ResetTrig", 0)
+            try:
+                ok = self.plc.wait_true(
+                    "System_ResetCompleteFB", timeout=timeout, description="整站系统复位完成"
+                )
+            finally:
+                self.plc.write_with_retry("System_ResetTrig", 0)
             if not ok:
                 return {"success": False, "error": "System_ResetCompleteFB 未变为 1"}
+            ready = self.plc.read_with_retry("System_IsReady", force_read=True)
+            device_error = self.plc.read_with_retry("Device_error", force_read=True)
+            if ready == 0 or device_error:
+                return {
+                    "success": False,
+                    "error": f"整站复位完成信号已到，但整站状态异常（System_IsReady={ready}, Device_error={device_error}），请到现场触摸屏排查报警",
+                    "system_ready": ready,
+                    "device_error": device_error,
+                }
             return {"success": True, "message": "整站系统复位完成"}
         except Exception as exc:
-            self.plc.write_with_retry("System_ResetTrig", 0)
             return {"success": False, "error": str(exc)}
 
-    @action(description="System_StopTrig 紧急停止")
+    @action(description="整站紧急停止 (System_StopTrig，会停止全站所有工站)")
     def system_stop(self) -> dict:
         try:
             self.plc.write_with_retry("System_StopTrig", 1)
             import time
-            time.sleep(0.2)
-            self.plc.write_with_retry("System_StopTrig", 0)
+            try:
+                time.sleep(0.2)
+            finally:
+                self.plc.write_with_retry("System_StopTrig", 0)
             return {"success": True, "message": "整站停止命令已下发"}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
