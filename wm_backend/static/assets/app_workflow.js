@@ -48,7 +48,7 @@
       'dispensing_method', 'hover_below_liquid_level', 'is_96_well', 'liquid_height',
       'mix_if_tip_touch', 'mix_liquid_height', 'mix_rate', 'mix_stage', 'mix_times',
       'mix_tip_touch_height', 'mix_tip_touch_offset_x', 'mix_vol', 'none_keys', 'offsets',
-      'post_air_volume', 'post_discharge_pause_time_ms', 'sources', 'spread', 'suction_method',
+      'post_air_volume', 'reverse_imbibing', 'post_discharge_pause_time_ms', 'sources', 'spread', 'suction_method',
       'targets', 'tip_racks', 'touch_tip', 'use_channels', 'z_start_point_offset_height'
     ];
     function extra(type, label, unit, desc) {
@@ -56,6 +56,7 @@
     }
     var add = {
       air_suck_volume: extra('json', '吸液空气体积', 'µL', '吸液时的空气柱体积'),
+      reverse_imbibing: extra('json', '前空吸', 'µL', '吸液前空吸体积（AspirateStep_V04.ReverseImbibing，JSON 数组）'),
       blow_sample_volume: extra('number', '吹样体积', 'µL', '吹出样品的体积'),
       dispensing_air_suck_position: extra('string', '排液吸气位置', '', ''),
       dispensing_complete_z_position: extra('string', '排液完成 Z 位置', '', ''),
