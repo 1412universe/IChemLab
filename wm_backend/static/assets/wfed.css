@@ -1405,6 +1405,7 @@ body.page-wfed .scrollbar::-webkit-scrollbar-thumb:hover{ background:#c1cad8; }
 .wft-status.live{ background:rgba(16,185,129,.18); color:#6ee7b7; }
 .wft-status.pause{ background:rgba(245,158,11,.2); color:#fcd34d; }
 .wft-status.done{ background:rgba(148,163,184,.2); color:#e2e8f0; }
+.wft-status.warn{ background:rgba(245,158,11,.22); color:#fcd34d; }
 .wft-close,.wft-iconbtn{
   width:22px; height:22px; border:0; border-radius:7px; cursor:pointer;
   background:transparent; color:#94a3b8; font-size:14px; line-height:1;

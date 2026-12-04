@@ -586,9 +586,16 @@ class World3D {
     if(this.isPhoto){ this.camera.position.set(620,560,640); this.camera.lookAt(0,0,450); this.camera.zoom=1.0; }
     else { this.camera.position.set(520,480,520); this.camera.lookAt(0,0,80); }
 
-    this.renderer=new T.WebGLRenderer({antialias:true,alpha:false});
-    this.renderer.setSize(w,h); this.renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
-    this.renderer.shadowMap.enabled=true; this.renderer.shadowMap.type=T.PCFSoftShadowMap;
+    // 仿真窗口经常只有几百像素。软阴影和视网膜 2 倍像素会把整机拖死，这里按 1 倍画，关掉阴影贴图。
+    this._pixelCap=1;
+    this._renderActive=true;
+    this._resizeContainer=container;
+    this.renderer=new T.WebGLRenderer({
+      antialias:false, alpha:false, stencil:false, powerPreference:'low-power'
+    });
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(w,h);
+    this.renderer.shadowMap.enabled=false;
     this.renderer.toneMapping=T.ACESFilmicToneMapping; this.renderer.toneMappingExposure=1.05;
     this.renderer.outputEncoding=T.sRGBEncoding;
     container.appendChild(this.renderer.domElement);
@@ -623,11 +630,8 @@ class World3D {
     this.scene.add(new T.AmbientLight(0xfff5e6,.5));
     this.scene.add(new T.HemisphereLight(0xffffff,0xc8d4e8,.4));
     const key=new T.DirectionalLight(0xfff0d6,.75);
-    key.position.set(400,550,350); key.castShadow=true;
-    key.shadow.mapSize.set(2048,2048); key.shadow.camera.near=50; key.shadow.camera.far=1100;
-    key.shadow.camera.left=-450; key.shadow.camera.right=450;
-    key.shadow.camera.top=450; key.shadow.camera.bottom=-450;
-    key.shadow.bias=-.0005; this.scene.add(key);
+    key.position.set(400,550,350);
+    this.scene.add(key);
     const rim=new T.DirectionalLight(0xbfdbfe,.35);
     rim.position.set(-320,320,-250); this.scene.add(rim);
     const fill=new T.DirectionalLight(0xffe4b5,.2);
@@ -735,15 +739,62 @@ class World3D {
     this._buildLab();
   }
 
+  /** 用每个零件包围盒的 8 个角，不再把装配里每个顶点变到世界坐标。 */
+  _boundsOf(root){
+    const bb=new T.Box3();
+    let any=false;
+    const corner=new T.Vector3();
+    root.traverse(function(o){
+      if(!o.isMesh || !o.geometry) return;
+      if(!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      const b=o.geometry.boundingBox;
+      if(!b || b.isEmpty()) return;
+      const min=b.min, max=b.max;
+      for(let ix=0; ix<2; ix++){
+        for(let iy=0; iy<2; iy++){
+          for(let iz=0; iz<2; iz++){
+            corner.set(ix?max.x:min.x, iy?max.y:min.y, iz?max.z:min.z);
+            corner.applyMatrix4(o.matrixWorld);
+            if(!any){ bb.min.copy(corner); bb.max.copy(corner); any=true; }
+            else bb.expandByPoint(corner);
+          }
+        }
+      }
+    });
+    return any ? bb : null;
+  }
+
   // 加载真实设备模型替换掉程序化几何体。失败就留着几何体，不影响使用。
   _loadModel(key, group, url){
     if(!this._gltfLoader) return;
     const self=this;
     this._gltfLoader.load(url, function(gltf){
-      try{
+      if(!self._modelQueue) self._modelQueue=[];
+      self._modelQueue.push({key:key, group:group, url:url, gltf:gltf});
+      self._pumpModels();
+    }, undefined, function(err){
+      console.warn('[world3d] model load failed', key, url, err);
+    });
+  }
+
+  _pumpModels(){
+    if(this._modelPump || !this._modelQueue || !this._modelQueue.length) return;
+    this._modelPump=true;
+    const job=this._modelQueue.shift();
+    const self=this;
+    requestAnimationFrame(function(){
+      self._modelPump=false;
+      self._applyLoadedModel(job.key, job.group, job.url, job.gltf);
+      if(self._modelQueue && self._modelQueue.length) self._pumpModels();
+    });
+  }
+
+  _applyLoadedModel(key, group, url, gltf){
+    const self=this;
+    try{
         const root=gltf.scene;
         root.traverse(function(o){
-          if(o.isMesh){ o.castShadow=true; o.receiveShadow=true; }
+          if(o.isMesh){ o.castShadow=false; o.receiveShadow=false; }
         });
         // 关键：先把模型自己的偏移抹掉，让它「底面中心 = 原点」，
         // 再挂进 group。否则后面量包围盒会把旧偏移算进去，宽度算成几百单位。
@@ -757,7 +808,7 @@ class World3D {
         // 这两份新装配是米制。换载具先绕 Z 把底面转到 +Y，再放大。
         if(key==='lock' || key==='gn_lock' || key==='quick' || key==='gn_quick') root.scale.setScalar(68.97);
         root.updateMatrixWorld(true);
-        let bb=new T.Box3().setFromObject(root);
+        let bb=self._boundsOf(root) || new T.Box3().setFromObject(root);
         const size=bb.getSize(new T.Vector3());
         const offset={
           x:-(bb.min.x+bb.max.x)/2,
@@ -771,7 +822,7 @@ class World3D {
         const keep=[];
         group.children.forEach(function(c){
           if(c.isCSS2DObject) return;               // 标签保留
-          if(c.userData && c.userData._plat) return; // 平台保留
+          if(c.userData && (c.userData._plat || c.userData._shade)) return;
           keep.push(c);
         });
         keep.forEach(function(c){ group.remove(c); });
@@ -787,6 +838,9 @@ class World3D {
             c.geometry.dispose();
             c.geometry=new T.BoxGeometry(size.x+14,2,size.z+14);
           }
+          if(c.userData && c.userData._shade){
+            c.scale.set(Math.max(20, size.x*0.42), Math.max(16, size.z*0.42), 1);
+          }
         });
         // 标签抬到模型顶部
         group.children.forEach(function(c){
@@ -795,10 +849,7 @@ class World3D {
         if(self.onModelLoaded) self.onModelLoaded(key, root);
         self._lineUpDevices();
         if(self.isPhoto) self._packGnStation();
-      }catch(e){ console.error('[world3d] model apply failed', key, e); }
-    }, undefined, function(err){
-      console.warn('[world3d] model load failed', key, url, err);
-    });
+    }catch(e){ console.error('[world3d] model apply failed', key, e); }
   }
 
   /** 设备沿 X 的占地宽度。机械臂若已拉长，用拉长后的宽度。 */
@@ -913,8 +964,8 @@ class World3D {
           node.traverse(function(o){
             if(o.isMesh){
               o.material=metal;
-              o.castShadow=true;
-              o.receiveShadow=true;
+              o.castShadow=false;
+              o.receiveShadow=false;
             }
           });
           return node;
@@ -1157,13 +1208,24 @@ class World3D {
 
   _pollRobotState(){
     const now=performance.now();
-    if(now-(this._robotPollAt||0)<100) return;
+    const gap=this._robotPollGap||500;
+    if(now-(this._robotPollAt||0)<gap) return;
     this._robotPollAt=now;
     if(this._robotPolling) return;
     this._robotPolling=true;
     const self=this;
     fetch('/api/robot/state').then(function(r){ return r.json(); }).then(function(data){
       if(!data) return;
+      const live=!!(data.joints || data.rail_x!=null || data.lock || data.quick);
+      self._robotPollGap=live ? 400 : 8000;
+      if(!live){
+        if(self._robotLive){
+          self._robotLive=false;
+          self.setLockLive(null);
+          self.setQuickLive(null);
+        }
+        return;
+      }
       if(data.joints) self.setRobotJoints(data.joints);
       if(typeof data.gripper_mm==='number') self.setGripperOpening(data.gripper_mm);
       // 试运行时滑座和工站跟步骤走。地轨和轴反馈先记下，结束后再贴回真机。
@@ -1173,7 +1235,9 @@ class World3D {
       else self.setLockLive(null);
       if(data.quick) self.setQuickLive(data.quick);
       else self.setQuickLive(null);
-    }).catch(function(){}).finally(function(){ self._robotPolling=false; });
+    }).catch(function(){
+      self._robotPollGap=8000;
+    }).finally(function(){ self._robotPolling=false; });
   }
 
   _bindRobotCarriage(){
@@ -1422,7 +1486,10 @@ class World3D {
         if(root){
           const rail=new T.Box3().setFromObject(root);
           const half=Math.max(8, (max-min)/2);
-          if(rail.max.x>rail.min.x) dest=Math.max(rail.min.x+half, Math.min(rail.max.x-half, dest));
+          if(rail.max.x>rail.min.x){
+            const lo=rail.min.x+half, hi=rail.max.x-half;
+            dest=Math.max(lo, Math.min(hi, dest));
+          }
         }
         c.goal=(dest-rest)/k;
       }
@@ -1455,9 +1522,10 @@ class World3D {
 
   /** 把网格包围盒变到设备组坐标（Y 朝上）。 */
   _groupBox(mesh, group){
+    if(!mesh || !group) return null;
     group.updateMatrixWorld(true);
-    const bb=new T.Box3().setFromObject(mesh);
-    if(!isFinite(bb.min.x) || !isFinite(bb.max.x)) return null;
+    const bb=this._boundsOf(mesh);
+    if(!bb || !isFinite(bb.min.x) || !isFinite(bb.max.x)) return null;
     return bb.applyMatrix4(new T.Matrix4().copy(group.matrixWorld).invert());
   }
 
@@ -1570,6 +1638,7 @@ class World3D {
       fingers:fingers, grips:[], gripValue:0, spin:null, spinAngle:0
     };
     if(this._motions[key].liveFb) this._applyAxisFeed(this._motions[key], this._motions[key].liveFb);
+    this._collapseRig(g.userData.modelRoot, [xP, yP, z1P, z2P]);
     return true;
   }
 
@@ -1649,6 +1718,7 @@ class World3D {
     if(!this._motions) this._motions={};
     this._motions[key]={
       kind:'qrig', want:null, live:false, started:null, liveFb:this._quickLivePending||null,
+      pose:this._quickPose||null,
       axes:[
         axis('x', xP, 'x', -1, sx),
         axis('z1', z1P, 'y', -1, sz1),
@@ -1658,6 +1728,7 @@ class World3D {
       ]
     };
     if(this._motions[key].liveFb) this._applyAxisFeed(this._motions[key], this._motions[key].liveFb);
+    this._collapseRig(g.userData.modelRoot, [xP, z1P, z2P, pushP, z3P]);
     return true;
   }
 
@@ -1669,7 +1740,10 @@ class World3D {
   _bindStationMotions(){
     if(!this._motions) this._motions={};
     const groups=this.deviceGroups||{};
-    Object.keys(groups).forEach(function(k){ groups[k].updateMatrixWorld(true); });
+    Object.keys(groups).forEach(function(k){
+      if(groups[k].userData._motion) return;
+      groups[k].updateMatrixWorld(true);
+    });
     const self=this;
     const meshesOf=function(group){
       const list=[];
@@ -1885,6 +1959,143 @@ class World3D {
     bindLift('vacuum', 'color(Legacy)-6');
     bindNamedDoor('solid', ['clear glass', 'clear glass_clonedChild']);
     bindOvenDoor('oven');
+    Object.keys(groups).forEach(function(k){
+      if(k==='robot' || k==='gn_robot') return;
+      const root=groups[k].userData.modelRoot;
+      if(root) self._scheduleCollapse(root);
+    });
+  }
+
+  /** 同一刚体里颜色相同的零件合成一个网格。电爪手指单独留着，轴与轴之间不合并。 */
+  _collapseRig(root, pivots){
+    const list=[];
+    if(root) list.push(root);
+    (pivots||[]).forEach(function(p){ if(p){ p.userData._rigid=true; list.push(p); } });
+    const self=this;
+    list.forEach(function(node){ self._scheduleCollapse(node); });
+  }
+
+  _scheduleCollapse(container){
+    if(!container || container.userData._collapsed || container.userData._collapsing) return;
+    const meshes=[];
+    const walk=function(node){
+      const kids=node.children.slice();
+      for(let i=0;i<kids.length;i++){
+        const c=kids[i];
+        if(c!==container && c.userData && c.userData._rigid) continue;
+        if(c.isMesh && c.geometry && !(c.userData && c.userData.side)) meshes.push(c);
+        else if(c.children && c.children.length) walk(c);
+      }
+    };
+    walk(container);
+    if(meshes.length<8){ container.userData._collapsed=true; return; }
+    container.userData._collapsing=true;
+    const buckets={};
+    let index=0;
+    const self=this;
+    container.updateMatrixWorld(true);
+    const inv=new T.Matrix4().copy(container.matrixWorld).invert();
+    const bake=new T.Matrix4();
+    const meshSet=new Set(meshes);
+    const used=new Set();
+    container.traverse(function(o){
+      if(o.isMesh && o.geometry && !meshSet.has(o)) used.add(o.geometry);
+    });
+    meshes.forEach(function(m){ m.visible=false; });
+    const flush=function(batch){
+      Object.keys(buckets).forEach(function(id){
+        const merged=self._mergeGeometries(buckets[id].geos);
+        if(!merged) return;
+        const mesh=new T.Mesh(merged, buckets[id].material);
+        mesh.castShadow=false;
+        mesh.receiveShadow=false;
+        container.add(mesh);
+      });
+      for(const id in buckets) delete buckets[id];
+      batch.forEach(function(m){
+        if(m.parent) m.parent.remove(m);
+        if(m.geometry && !used.has(m.geometry)) m.geometry.dispose();
+      });
+    };
+    const step=function(){
+      const batch=[];
+      const t0=performance.now();
+      while(index<meshes.length && performance.now()-t0<10){
+        const mesh=meshes[index++];
+        batch.push(mesh);
+        const mat=mesh.material;
+        if(!mat || Array.isArray(mat) || !mesh.geometry.attributes.position) continue;
+        bake.copy(inv).multiply(mesh.matrixWorld);
+        const geo=mesh.geometry.clone();
+        geo.applyMatrix4(bake);
+        const id=mat.uuid;
+        if(!buckets[id]) buckets[id]={material:mat, geos:[]};
+        buckets[id].geos.push(geo);
+      }
+      flush(batch);
+      if(index<meshes.length){ setTimeout(step, 0); return; }
+      container.userData._collapsed=true;
+      container.userData._collapsing=false;
+    };
+    setTimeout(step, 0);
+  }
+
+  _mergeGeometries(geos){
+    const list=geos.filter(function(g){ return g && g.attributes && g.attributes.position; });
+    if(!list.length) return null;
+    if(list.length===1) return list[0];
+    const hasN=list.every(function(g){ return g.attributes.normal; });
+    const hasU=list.every(function(g){ return g.attributes.uv; });
+    let vcount=0, icount=0;
+    list.forEach(function(g){
+      const n=g.attributes.position.count;
+      vcount+=n;
+      icount+=g.index ? g.index.count : n;
+    });
+    const pos=new Float32Array(vcount*3);
+    const nor=hasN ? new Float32Array(vcount*3) : null;
+    const uv=hasU ? new Float32Array(vcount*2) : null;
+    const idx=new Uint32Array(icount);
+    let v=0, ii=0;
+    const copy3=function(attr, dst, base){
+      const a=attr.array;
+      if(attr.itemSize===3 && a && a.length===attr.count*3){
+        dst.set(a, base);
+        return;
+      }
+      for(let i=0;i<attr.count;i++){
+        dst[base+i*3]=attr.getX(i); dst[base+i*3+1]=attr.getY(i); dst[base+i*3+2]=attr.getZ(i);
+      }
+    };
+    list.forEach(function(g){
+      const p=g.attributes.position;
+      copy3(p, pos, v*3);
+      if(nor) copy3(g.attributes.normal, nor, v*3);
+      if(uv){
+        const u=g.attributes.uv;
+        const a=u.array;
+        if(u.itemSize===2 && a && a.length===u.count*2) uv.set(a, v*2);
+        else for(let i=0;i<u.count;i++){ uv[(v+i)*2]=u.getX(i); uv[(v+i)*2+1]=u.getY(i); }
+      }
+      if(g.index){
+        const ia=g.index.array;
+        if(ia && ia.length===g.index.count){
+          for(let i=0;i<ia.length;i++) idx[ii++]=ia[i]+v;
+        } else {
+          for(let i=0;i<g.index.count;i++) idx[ii++]=g.index.getX(i)+v;
+        }
+      } else {
+        for(let i=0;i<p.count;i++) idx[ii++]=v+i;
+      }
+      v+=p.count;
+      g.dispose();
+    });
+    const ng=new T.BufferGeometry();
+    ng.setAttribute('position', new T.BufferAttribute(pos, 3));
+    if(nor) ng.setAttribute('normal', new T.BufferAttribute(nor, 3));
+    if(uv) ng.setAttribute('uv', new T.BufferAttribute(uv, 2));
+    ng.setIndex(new T.BufferAttribute(idx, 1));
+    return ng;
   }
 
   /** 运行中的步骤点亮对应动作。步骤很短时也保持约 1.7 秒，方便看清。 */
@@ -2014,7 +2225,80 @@ class World3D {
     m.z2.pivot.position[m.z2.prop]=m.z2.rest+m.z2.travel*m.z2.value+dip;
   }
 
+  /** 快换各轴允许的毫米行程。超出就停在最近端点，并留给仿真窗口预警。 */
+  _quickMmLimit(key){
+    const table={
+      x:{min:-100, max:1900, name:'龙门'},
+      z1:{min:-1000, max:800, name:'顶出轴'},
+      z2:{min:0, max:2000, name:'接料轴'},
+      push:{min:0, max:300, name:'推轴'},
+      z3:{min:0, max:2200, name:'接料升降'}
+    };
+    return table[key]||null;
+  }
+
+  _clampQuickMm(key, raw){
+    const lim=this._quickMmLimit(key);
+    const n=Number(raw);
+    if(!lim || !isFinite(n)) return {mm:0, warn:null};
+    if(n<lim.min || n>lim.max){
+      return {
+        mm:Math.max(lim.min, Math.min(lim.max, n)),
+        warn:{device:'快换', axis:lim.name, cmd:n, min:lim.min, max:lim.max}
+      };
+    }
+    return {mm:n, warn:null};
+  }
+
+  _pushLimitWarn(warn){
+    if(!warn) return;
+    if(!this._limitWarns) this._limitWarns=[];
+    const id=warn.device+'|'+warn.axis+'|'+warn.cmd;
+    for(let i=0;i<this._limitWarns.length;i++){
+      const w=this._limitWarns[i];
+      if(w.device+'|'+w.axis+'|'+w.cmd===id) return;
+    }
+    this._limitWarns.push(warn);
+  }
+
+  clearLimitWarns(){
+    this._limitWarns=[];
+  }
+
+  setQuickPose(pose){
+    this._quickPose=pose||null;
+    this._limitWarns=[];
+    const self=this;
+    if(pose){
+      Object.keys(pose).forEach(function(k){
+        const hit=self._clampQuickMm(k, pose[k]);
+        if(hit.warn) self._pushLimitWarn(hit.warn);
+      });
+    }
+    ['quick','gn_quick'].forEach(function(key){
+      const m=self._motions && self._motions[key];
+      if(m && m.kind==='qrig') m.pose=pose||null;
+    });
+    return this._limitWarns;
+  }
+
   _tickQuickRig(m, dt){
+    if(m.pose){
+      const ease=Math.min(1, dt*2.4);
+      const self=this;
+      (m.axes||[]).forEach(function(a){
+        const hit=self._clampQuickMm(a.key, m.pose[a.key]);
+        const lim=self._quickMmLimit(a.key);
+        const reach=Math.min(a.hi, 42)*0.45;
+        const denom=lim ? Math.max(Math.abs(lim.min), Math.abs(lim.max), 1) : 1;
+        let goal=(hit.mm/denom)*reach*(a.sign||1);
+        if(goal>reach) goal=reach;
+        if(goal<-reach) goal=-reach;
+        const cur=a.pivot.position[a.prop]||0;
+        a.pivot.position[a.prop]=cur+(goal-cur)*ease;
+      });
+      return;
+    }
     const w=m.want;
     const ease=Math.min(1, dt*3.5);
     (m.axes||[]).forEach(function(a){
@@ -2023,9 +2307,10 @@ class World3D {
       else if(w===a.key+'+') goal=-1;
       const cur=a.value||0;
       a.value=cur+(goal-cur)*ease;
-      let d=a.value*a.hi*0.72*(a.sign||1);
-      if(d<a.lo) d=a.lo;
-      if(d>a.hi) d=a.hi;
+      const reach=Math.min(a.hi, 42)*0.45;
+      let d=a.value*reach*(a.sign||1);
+      if(d>reach) d=reach;
+      if(d<-reach) d=-reach;
       a.pivot.position[a.prop]=d;
     });
   }
@@ -2249,7 +2534,14 @@ class World3D {
       const sz=getSize(d.type);
       const plat=new T.Mesh(new T.BoxGeometry(sz[0]+12,2,sz[1]+12),
         new T.MeshStandardMaterial({color:0xcbd5e1,roughness:.7}));
-      plat.position.y=1; plat.receiveShadow=true; plat.userData._plat=true; group.add(plat);
+      plat.position.y=1; plat.receiveShadow=false; plat.userData._plat=true; group.add(plat);
+      const shade=new T.Mesh(new T.CircleGeometry(1, 20),
+        new T.MeshBasicMaterial({color:0x64748b, transparent:true, opacity:0.16, depthWrite:false}));
+      shade.rotation.x=-Math.PI/2;
+      shade.position.y=0.35;
+      shade.scale.set(sz[0]*0.55, sz[1]*0.55, 1);
+      shade.userData._shade=true;
+      group.add(shade);
 
       // 位置：2D 分数坐标 → 3D 世界坐标（模型加载后会按真实宽度重排成一条线）
       const wx=this._mapX(d.x + (d.w||0)/2);
@@ -2587,11 +2879,7 @@ class World3D {
     // char.x/char.y 是 2D 像素坐标（相对 canvas），需要映射到 3D
     // 机器人移动逻辑已拆分为 _robotFollow（跟随目标设备）与 _robotPatrol（photo 巡房）
 
-    // LED 闪烁
-    this.scene.traverse(o=>{
-      if(o.userData&&o.userData.blink&&o.material)
-        o.material.emissiveIntensity=Math.sin(t*4)>.5?.6:.2;
-    });
+    this._tickBlinkers(t);
 
     // 设备标签状态更新
     if(activeDevice && this.deviceLabels[activeDevice]){
@@ -2724,10 +3012,48 @@ class World3D {
     }
   }
 
+  /** 只闪那几盏小灯。整棵装配每帧扫一遍会把主线程占死。 */
+  _tickBlinkers(t){
+    const list=this._blinkers;
+    if(!list || !list.length) return;
+    const on=Math.sin(t*4)>.5?.6:.2;
+    for(let i=0;i<list.length;i++){
+      const o=list[i];
+      if(o.material) o.material.emissiveIntensity=on;
+    }
+  }
+
+  /** 窗口收起或页面切到后台时停掉绘制。再打开从当前姿态接着画。 */
+  pauseRendering(){
+    this._renderActive=false;
+  }
+
+  resumeRendering(){
+    if(this.disposed || this._renderActive) return;
+    this._renderActive=true;
+    this._nextDraw=0;
+    if(!this._rafId) this._rafId=requestAnimationFrame(this._animateBound);
+  }
+
+  /** 小窗口 1 倍像素，放大后最多 1.5。不跟屏幕的 2 倍走。 */
+  setPixelCap(cap){
+    const next=cap>1 ? 1.5 : 1;
+    if(this._pixelCap===next) return;
+    this._pixelCap=next;
+    if(this._resizeContainer) this._onResize(this._resizeContainer);
+  }
+
   _animate(){
     if(this.disposed) return;
+    if(!this._renderActive){
+      this._rafId=0;
+      return;
+    }
     this._rafId=requestAnimationFrame(this._animateBound);
-    // 空闲渲染（app.js 未接管时）
+    const nowMs=performance.now();
+    if(nowMs < (this._nextDraw||0)) return;
+    this._nextDraw=nowMs+33;
+    // 空闲渲染（app.js 未接管时）。30 帧够看清动作，不再按屏幕刷新率把显卡打满。
     if(this._selfAnimate){
       const t=this.clock.getElapsedTime();
       this._tickRobotSlide();
@@ -2742,10 +3068,7 @@ class World3D {
           if(sh[1]) sh[1].rotation.x=Math.sin(t*1.2+1)*.08;
         }
       }
-      this.scene.traverse(o=>{
-        if(o.userData&&o.userData.blink&&o.material)
-          o.material.emissiveIntensity=Math.sin(t*4)>.5?.6:.2;
-      });
+      this._tickBlinkers(t);
       this.renderer.render(this.scene,this.camera);
       if(this.cssRenderer) this.cssRenderer.render(this.scene,this.camera);
     }
@@ -2758,6 +3081,8 @@ class World3D {
     this.camera.left=fs*a/-2; this.camera.right=fs*a/2;
     this.camera.top=fs/2; this.camera.bottom=fs/-2;
     this.camera.updateProjectionMatrix();
+    const cap=this._pixelCap==null ? 1 : this._pixelCap;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, cap));
     this.renderer.setSize(w,h);
     if(this.cssRenderer) this.cssRenderer.setSize(w,h);
   }

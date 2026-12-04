@@ -38,6 +38,8 @@ _state = {
     "lock": None, "quick": None, "error": "", "updated": 0.0,
 }
 _started = False
+_last_request = 0.0
+_OFFLINE_SLEEP = 20.0
 
 
 def _load_reader():
@@ -107,6 +109,40 @@ def _read_gripper_mm(sock):
     return float(line)
 
 
+_last_log = {"joint": 0.0, "opc": 0.0, "grip": 0.0}
+
+
+def _warn_sometimes(key: str, message: str, exc: Exception) -> None:
+    now = time.time()
+    if now - _last_log[key] < 30.0:
+        return
+    _last_log[key] = now
+    logger.warning(message, exc)
+
+
+def _port_open(host: str, port: int, timeout: float = 0.4) -> bool:
+    """线拔掉时端口不会应答。先用短超时探一下，避免整段协议握手把进程堵住。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def _mark_offline(message: str) -> None:
+    with _lock:
+        _state["joints"] = None
+        _state["rail_x"] = None
+        _state["gripper_mm"] = None
+        _state["lock"] = None
+        _state["quick"] = None
+        _state["error"] = message
+
+
 def _loop():
     reader_cls = _load_reader()
     reader = None
@@ -115,9 +151,30 @@ def _loop():
     next_opc = 0.0
     next_grip = 0.0
     while True:
+        if time.time() - _last_request > 8.0:
+            time.sleep(1.0)
+            continue
+        if reader is None and not _port_open(_HOST, 30004, 0.4):
+            _warn_sometimes("joint", "关节订阅中断：%s", TimeoutError("控制器未连接"))
+            if opc is not None:
+                try:
+                    opc.disconnect()
+                except Exception:
+                    pass
+                opc = None
+            if dash is not None:
+                try:
+                    dash.close()
+                except Exception:
+                    pass
+                dash = None
+            _mark_offline("控制器未连接")
+            time.sleep(_OFFLINE_SLEEP)
+            continue
+        started = time.time()
         try:
             if reader is None:
-                reader = reader_cls(_HOST)
+                reader = reader_cls(_HOST, timeout=0.8)
                 reader.connect()
             joints = reader.read_joints()
             with _lock:
@@ -125,14 +182,18 @@ def _loop():
                 _state["error"] = ""
                 _state["updated"] = time.time()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("关节订阅中断：%s", exc)
+            _warn_sometimes("joint", "关节订阅中断：%s", exc)
             if reader is not None:
                 reader.close()
             reader = None
             with _lock:
                 _state["error"] = str(exc)
-            time.sleep(1.0)
+            time.sleep(5.0)
             continue
+        # 控制器正常是大约 10 帧一秒。包已经在缓冲区里时这次读取会立刻返回，这里让出时间，避免空转占满一个核。
+        spent = time.time() - started
+        if spent < 0.05:
+            time.sleep(0.05 - spent)
         now = time.time()
         if now < next_opc:
             continue
@@ -149,7 +210,7 @@ def _loop():
                 _state["quick"] = quick_fb
             next_opc = now + 0.2
         except Exception as exc:  # noqa: BLE001
-            logger.warning("地轨反馈读不到：%s", exc)
+            _warn_sometimes("opc", "地轨反馈读不到：%s", exc)
             if opc is not None:
                 try:
                     opc.disconnect()
@@ -160,7 +221,7 @@ def _loop():
                 _state["rail_x"] = None
                 _state["lock"] = None
                 _state["quick"] = None
-            next_opc = now + 5.0
+            next_opc = now + _OFFLINE_SLEEP
         if now < next_grip:
             continue
         try:
@@ -171,18 +232,19 @@ def _loop():
                 _state["gripper_mm"] = opening
             next_grip = now + 0.3
         except Exception as exc:  # noqa: BLE001
-            logger.warning("电爪开合读不到：%s", exc)
+            _warn_sometimes("grip", "电爪开合读不到：%s", exc)
             if dash is not None:
                 try:
                     dash.close()
                 except Exception:
                     pass
             dash = None
-            next_grip = now + 2.0
+            next_grip = now + _OFFLINE_SLEEP
 
 
 def snapshot() -> dict:
-    global _started
+    global _started, _last_request
+    _last_request = time.time()
     with _lock:
         if not _started:
             threading.Thread(target=_loop, name="robot-state", daemon=True).start()

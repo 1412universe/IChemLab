@@ -386,6 +386,12 @@ class GNStation:
         except drv.GNCallError as exc:
             return False, dict(base, error=str(exc), phase="resolve")
 
+        # 1b) 行程：仿真和真机都在下发前查。超限只记失败，不打开动作。
+        from .travel_limits import travel_fault
+        fault = travel_fault(device_id, call.get("method"), call.get("kwargs") or {})
+        if fault:
+            return False, dict(base, phase="travel", error=fault, error_log=fault)
+
         # 2) 真机总闸 —— 放在预检之前：闸门关着就零成本拒绝，连只读连接都不建
         if not self.simulated and not self.allow_real:
             return False, dict(
@@ -437,8 +443,18 @@ class GNStation:
                 self._arm_plc_plan(driver)
                 kwargs, tw = _apply_timeout(fn, kwargs)
                 warnings += tw
+                t_call = time.time()
                 result = fn(**kwargs)
+                call_seconds = time.time() - t_call
                 ok, info = _normalize_result(result)
+                if ok and not self.simulated and not _canceled(ctx):
+                    motion = None
+                    if isinstance(result, dict):
+                        motion = result.get("seconds")
+                    self._record_twin_sync(
+                        node, ctx, device_id, call, kwargs, driver,
+                        float(motion) if isinstance(motion, (int, float)) else call_seconds,
+                    )
             info = dict(info)
         except Exception as exc:                            # noqa: BLE001
             return False, dict(base, phase="call",
@@ -465,6 +481,27 @@ class GNStation:
         except Exception:                                   # noqa: BLE001
             pass
         return ok, info
+
+    def _record_twin_sync(self, node, ctx, device_id, call, kwargs, driver, seconds) -> None:
+        """真机调试成功后记一行。写表失败不影响这一步的结果。"""
+        try:
+            from .twin_sync_log import append_success
+            spec = drv.device_spec(device_id) or {}
+            name = str(node.get("footer") or node.get("_label") or node.get("name") or "")
+            append_success(
+                run_id=str((ctx or {}).get("run_id") or ""),
+                node_name=name,
+                device_name=str(spec.get("name") or device_id),
+                device_id=device_id,
+                action=str(call.get("method") or ""),
+                cmd_type=call.get("cmd_type"),
+                kwargs=kwargs,
+                driver=driver,
+                seconds=seconds,
+            )
+        except Exception:
+            import logging
+            logging.getLogger("twin_sync").exception("真机同步记录失败")
 
     def _device_error_alarm(self, driver) -> Tuple[bool, Dict[str, Any]]:
         """`system.error_alarm` → 写 Device_error（设备报错：蜂鸣器 + 红灯）。"""

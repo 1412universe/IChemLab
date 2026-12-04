@@ -365,6 +365,7 @@ class LockingMechanismDevice(GNStationClient):
         """写 CmdType → 确认 CompleteFB=0 → CmdTrig=1。=1 成功；=2 且 Result≠6 失败。"""
         if timeout <= 0:
             raise ValueError("timeout 必须大于 0")
+        t_cmd = time.time()
         if not self.set_node_value(self.CMD_TYPE_NODE, int(cmd_type)):
             raise ValueError(f"Lock_CmdType={cmd_type} 写入失败")
         self._ensure_complete_fb_idle()
@@ -407,6 +408,7 @@ class LockingMechanismDevice(GNStationClient):
             "success": True,
             "message": f"{description}完成",
             "cmd_type": int(cmd_type),
+            "seconds": round(time.time() - t_cmd, 3),
         }
         if int(cmd_type) in self._SCREW_COMMANDS:
             result.update(self._read_screw_feedback())

@@ -306,6 +306,7 @@ class QuickCarrierExchangeDevice(GNStationClient):
         """写 CmdType → CmdTrig=1，等到 CompleteFB==1，再把两者清回 0。"""
         if timeout <= 0:
             raise ValueError("timeout 必须大于 0")
+        t_cmd = time.time()
         _ = (setpoints, allow_position_fallback)
         if not self.set_node_value(self.CMD_TYPE_NODE, int(cmd_type)):
             raise ValueError(f"QuickChange_CmdType={cmd_type} 写入失败")

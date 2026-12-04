@@ -111,7 +111,7 @@
         await loadScript('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/renderers/CSS2DRenderer.js');
       }
       if (!window.World3D) {
-        await loadScript('assets/world3d.js?v=20261204d');
+        await loadScript('assets/world3d.js?v=20261204l');
       }
       if (!THREE.GLTFLoader) {
         await loadScript('assets/vendor/GLTFLoader.js');
@@ -278,7 +278,16 @@
     if (shrink) shrink.disabled = !expanded;
     if (enlarge) enlarge.disabled = !!expanded;
     if (!expanded) restorePos();
+    applyRenderLoad();
+  }
+
+  function applyRenderLoad() {
+    if (!world) return;
+    if (world.setPixelCap) world.setPixelCap(expanded ? 1.5 : 1);
     fitLab();
+    var draw = visible && !document.hidden;
+    if (draw && world.resumeRendering) world.resumeRendering();
+    else if (world.pauseRendering) world.pauseRendering();
   }
 
   function fitLab() {
@@ -300,9 +309,10 @@
 
   function hide() {
     if (!el) return;
+    visible = false;
     setExpanded(false);
     el.classList.remove('on');
-    visible = false;
+    if (world && world.pauseRendering) world.pauseRendering();
   }
 
   function bootWorld() {
@@ -343,7 +353,7 @@
         lab._twinResize = new ResizeObserver(function () { fitLab(); });
         lab._twinResize.observe(lab);
       }
-      fitLab();
+      applyRenderLoad();
       // 调试/自动化检查用：暴露实例，方便确认模型有没有替换成功
       window.__WFTWIN = { world: world, devices: TWIN_DEVICES };
       TWIN_DEVICES.forEach(function (d) {
@@ -533,7 +543,7 @@
       var quickAct = {
         1: 'x-', 2: 'x+', 3: 'z1-', 4: 'z1+', 5: 'z2-', 6: 'z2+',
         7: 'push-', 8: 'push+', 9: 'z3-', 10: 'z3+',
-        11: 'z3+', 12: 'z3-', 14: 'home'
+        11: 'pose', 12: 'pose', 14: 'pose'
       };
       return quickAct[cmd] || null;
     }
@@ -637,6 +647,21 @@
     return out;
   }
 
+  function quickPose(node) {
+    if (!node || node.device_name !== 'gn_quick_carrier_exchange') return null;
+    var p = node.param || {};
+    var cmd = p.cmd_type;
+    function n(v) { var x = Number(v); return isFinite(x) ? x : 0; }
+    if (cmd === 14) return { x: 0, z1: 0, z2: 0, push: 0, z3: 0 };
+    if (cmd === 11 || cmd === 12) {
+      return {
+        x: n(p.x_pos), z1: n(p.top_z_pos), z2: n(p.take_z_pos),
+        push: n(p.push_pos), z3: n(p.push_z_pos)
+      };
+    }
+    return null;
+  }
+
   function armDestination(node) {
     var cmd = node.param && node.param.cmd_type;
     var mapped = mapArmStation(node.param && node.param.station);
@@ -662,7 +687,7 @@
         if (at >= 0) railIdx = at;
       }
       if (!armTo && !kind) return;
-      list.push({ key: key, kind: kind, armTo: armTo });
+      list.push({ key: key, kind: kind, armTo: armTo, pose: quickPose(n) });
     });
     return list;
   }
@@ -673,11 +698,19 @@
       if (world && world.setDeviceStatus) world.setDeviceStatus(d.key, on ? 'busy' : 'idle');
       styleLabel(d.key, on ? 'run' : '');
     });
+    var warns = (world && world._limitWarns) || [];
     if (statusEl) {
-      statusEl.textContent = '演示 ' + index + '/' + total;
-      statusEl.className = 'wft-status live';
+      statusEl.textContent = warns.length ? ('越界 ' + index + '/' + total) : ('演示 ' + index + '/' + total);
+      statusEl.className = 'wft-status ' + (warns.length ? 'warn' : 'live');
     }
-    if (tipEl) tipEl.textContent = '仿真演示中，机械臂沿地轨走向当前步骤';
+    if (tipEl) {
+      tipEl.textContent = warns.length
+        ? warns.map(function (w) {
+          return w.device + w.axis + ' ' + w.cmd + ' 超出 ' + w.min + '~' + w.max + '，已停在端点';
+        }).join('；')
+        : '仿真演示中，机械臂沿地轨走向当前步骤';
+    }
+    if (warns.length) styleLabel('quick', 'fail');
   }
 
   function advancePlayback() {
@@ -705,6 +738,10 @@
     if (step.key && step.kind) act[step.key] = step.kind;
     try { if (world.setSimPlaying) world.setSimPlaying(true); } catch (e) { }
     try { if (world.setDeviceAct) world.setDeviceAct(act, true); } catch (e2) { }
+    try {
+      if (step.key === 'quick' && world.setQuickPose) world.setQuickPose(step.pose || null);
+      else if (world.clearLimitWarns) world.clearLimitWarns();
+    } catch (e4) { }
     try { if (step.armTo && world.setRobotTarget) world.setRobotTarget(step.armTo); } catch (e3) { }
     paintStep(step, playIndex, playlist.length);
     playTimer = setTimeout(advancePlayback, STEP_MS);
@@ -716,6 +753,7 @@
     if (world && world.setDeviceAct) {
       try { world.setDeviceAct({}, true); } catch (e) { }
     }
+    if (world && world.clearLimitWarns) world.clearLimitWarns();
     if (world && world.setSimPlaying) world.setSimPlaying(false);
     TWIN_DEVICES.forEach(function (d) { styleLabel(d.key, ''); });
     if (statusEl) {
@@ -838,6 +876,9 @@
   function boot() {
     ensureDom();
     bindToolbar();
+    document.addEventListener('visibilitychange', function () {
+      applyRenderLoad();
+    });
   }
 
   if (document.readyState === 'loading') {
