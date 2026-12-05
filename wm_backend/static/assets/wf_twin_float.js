@@ -111,7 +111,7 @@
         await loadScript('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/renderers/CSS2DRenderer.js');
       }
       if (!window.World3D) {
-        await loadScript('assets/world3d.js?v=20261204l');
+        await loadScript('assets/world3d.js?v=20261205b');
       }
       if (!THREE.GLTFLoader) {
         await loadScript('assets/vendor/GLTFLoader.js');
@@ -485,13 +485,14 @@
     });
 
     activeKey = firstRun;
-    // 滑座沿前排地轨移到正在跑的工站前。机械臂自己不作为落点。
+    // 工站在跑时，滑座去那一台前面。只有机械臂自己在跑时，去它这一步的工站。
     var stationKey = null;
     TWIN_DEVICES.forEach(function (d) {
       if (stationKey || d.key === 'robot') return;
       var st = (by[d.key] || {}).state;
       if (st === 'running' || st === 'paused') stationKey = d.key;
     });
+    if (!stationKey) stationKey = runningArmStop();
     if (world.setRobotTarget && stationKey) {
       try { world.setRobotTarget(stationKey); } catch (e) { }
     }
@@ -658,6 +659,20 @@
         x: n(p.x_pos), z1: n(p.top_z_pos), z2: n(p.take_z_pos),
         push: n(p.push_pos), z3: n(p.push_z_pos)
       };
+    }
+    return null;
+  }
+
+  function runningArmStop() {
+    var F = window.__WFED;
+    var nodes = (F && F.state && F.state.wf && F.state.wf.data && F.state.wf.data.nodes) || [];
+    var st = (lastSnap && lastSnap.states) || {};
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (!n || (st[n.uuid] !== 'running' && st[n.uuid] !== 'paused')) continue;
+      if (resolveKey(n.device_name) !== 'robot') continue;
+      var stop = armDestination(n);
+      if (stop) return stop;
     }
     return null;
   }

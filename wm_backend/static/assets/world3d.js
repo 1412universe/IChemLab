@@ -1158,13 +1158,17 @@ class World3D {
     });
   }
 
-  /** PLC 的地轨毫米坐标，按工站锚点插值到场景里的 X。 */
+  /** PLC 的地轨毫米坐标，按工站锚点插值到场景里的 X。第一次对齐当前位置，之后只更新目标，由滑座追过去。 */
   setRobotRailPlc(plcX){
     const worldX=this._plcToWorldX(plcX);
     if(worldX==null) return;
+    const first=!this._robotLive;
     this._robotLive=true;
-    this._placeCarriage(worldX);
-    this._placeArmRig();
+    this._robotLiveX=worldX;
+    if(first){
+      this._placeCarriage(worldX);
+      this._placeArmRig();
+    }
   }
 
   _plcToWorldX(plcX){
@@ -1221,6 +1225,7 @@ class World3D {
       if(!live){
         if(self._robotLive){
           self._robotLive=false;
+          self._robotLiveX=null;
           self.setLockLive(null);
           self.setQuickLive(null);
         }
@@ -1228,9 +1233,12 @@ class World3D {
       }
       if(data.joints) self.setRobotJoints(data.joints);
       if(typeof data.gripper_mm==='number') self.setGripperOpening(data.gripper_mm);
-      // 试运行时滑座和工站跟步骤走。地轨和轴反馈先记下，结束后再贴回真机。
+      // 地轨始终跟反馈。试运行只挡住锁紧和快换，避免把正在走的 X 轴直接跳到工站。
+      if(data.rail_x!=null){
+        self.setRobotRailPlc(data.rail_x);
+        self._robotPollGap=200;
+      }
       if(self._simPlaying) return;
-      if(data.rail_x!=null) self.setRobotRailPlc(data.rail_x);
       if(data.lock) self.setLockLive(data.lock);
       else self.setLockLive(null);
       if(data.quick) self.setQuickLive(data.quick);
@@ -1407,6 +1415,39 @@ class World3D {
     this._placeCarriage(null);
   }
 
+  /** 把世界坐标收成滑座的目标偏移，不改当前位置。 */
+  _setCarriageGoal(worldX){
+    const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
+    const c=g && g.userData._carriage;
+    const root=g && g.userData.modelRoot;
+    if(!c || !root || worldX==null) return;
+    const lead=c.parts[0].obj;
+    lead.updateWorldMatrix(true, false);
+    const k=lead.matrixWorld.elements[0] || 1;
+    let min=Infinity, max=-Infinity;
+    c.parts.forEach(function(p){
+      const bb=new T.Box3().setFromObject(p.obj);
+      if(bb.min.x<min) min=bb.min.x;
+      if(bb.max.x>max) max=bb.max.x;
+    });
+    const center=(min+max)/2;
+    const rest=center - c.offset*k;
+    const rail=new T.Box3().setFromObject(root);
+    const span=rail.max.x-rail.min.x;
+    const half=this._railHalf(span, (max-min)/2);
+    let dest=worldX;
+    if(span>0) dest=Math.max(rail.min.x+half, Math.min(rail.max.x-half, dest));
+    c.goal=(dest-rest)/k;
+  }
+
+  /** 滑座半宽。地轨盖板连在立柱上时，包围盒会跟整条轨道一样长，半宽等于轨长一半，目标就被夹死在中点。 */
+  _railHalf(span, measured){
+    const half=Math.max(8, measured||0);
+    if(!(span>0)) return half;
+    const room=Math.max(12, span*0.12);
+    return half<room ? half : room;
+  }
+
   /** worldX 为空时停在地轨左端。立刻到位，不播放滑动。 */
   _placeCarriage(worldX){
     const g=this.deviceGroups.robot || this.deviceGroups.gn_robot;
@@ -1424,10 +1465,11 @@ class World3D {
     });
     const center=(min+max)/2;
     const rest=center - c.offset*k;
-    const half=Math.max(8, (max-min)/2);
     const rail=new T.Box3().setFromObject(root);
+    const span=rail.max.x-rail.min.x;
+    const half=this._railHalf(span, (max-min)/2);
     let dest=worldX==null ? rail.min.x+half : worldX;
-    if(rail.max.x>rail.min.x) dest=Math.max(rail.min.x+half, Math.min(rail.max.x-half, dest));
+    if(span>0) dest=Math.max(rail.min.x+half, Math.min(rail.max.x-half, dest));
     const off=(dest-rest)/k;
     c.offset=off;
     c.goal=off;
@@ -1459,17 +1501,15 @@ class World3D {
     const g=this.deviceGroups && (this.deviceGroups.robot || this.deviceGroups.gn_robot);
     const c=g && g.userData._carriage;
     if(!c || !c.parts.length) return;
-    if(this._robotLive && !this._simPlaying){
-      this._placeArmRig();
-      return;
-    }
     const now=this.clock.getElapsedTime();
     const dt=Math.min(0.05, Math.max(0, now-(this._robotT==null?now:this._robotT)));
     this._robotT=now;
     const lead=c.parts[0].obj;
     lead.updateWorldMatrix(true, false);
     const k=lead.matrixWorld.elements[0] || 1;
-    if(this._robotRetarget){
+    const syncing=this._robotLive && this._robotLiveX!=null;
+    if(syncing) this._setCarriageGoal(this._robotLiveX);
+    else if(this._robotRetarget){
       this._robotRetarget=false;
       const tgt=this._robotTargetKey && this.deviceGroups[this._robotTargetKey];
       if(tgt){
@@ -1485,18 +1525,16 @@ class World3D {
         const root=g.userData.modelRoot;
         if(root){
           const rail=new T.Box3().setFromObject(root);
-          const half=Math.max(8, (max-min)/2);
-          if(rail.max.x>rail.min.x){
-            const lo=rail.min.x+half, hi=rail.max.x-half;
-            dest=Math.max(lo, Math.min(hi, dest));
-          }
+          const span=rail.max.x-rail.min.x;
+          const half=this._railHalf(span, (max-min)/2);
+          if(span>0) dest=Math.max(rail.min.x+half, Math.min(rail.max.x-half, dest));
         }
         c.goal=(dest-rest)/k;
       }
     }
-    if(this._robotHold) return;
+    if(this._robotHold && !syncing) return;
     const gap=c.goal-c.offset;
-    if(Math.abs(gap)<0.02){
+    if(!syncing && Math.abs(gap)<0.02){
       c.offset=c.goal;
       if(c.arrivedAt==null) c.arrivedAt=now;
       const q=this._robotQueue;
@@ -1507,7 +1545,8 @@ class World3D {
       }
     } else {
       c.arrivedAt=null;
-      const pace=this._simPlaying ? 980 : 360;
+      // 有反馈时约 0.25 秒追上最新读数，读数在走，模型就跟着走，不会一步跳到终点。
+      const pace=syncing ? (Math.abs(gap)*Math.abs(k)/0.25) : (this._simPlaying ? 980 : 360);
       const step=(pace/Math.abs(k))*dt;
       c.offset += Math.max(-step, Math.min(step, gap));
     }
